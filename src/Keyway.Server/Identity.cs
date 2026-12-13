@@ -247,10 +247,11 @@ namespace Keyway.Server
             }
         }
 
-        static HttpResp Page(int status, string text)
+        /// Keyway's own pages on the API listener (/oidc/callback, /b/), with the AGPL-3.0 source offer (vote 8).
+        HttpResp Page(int status, string text)
         {
             string esc = WebUtility.HtmlEncode(text);
-            return HttpResp.Text(status, "text/html; charset=utf-8", "<!doctype html><meta charset=utf-8><title>Keyway</title><p style=\"font:16px sans-serif;margin:3em\">" + esc + "</p>");
+            return HttpResp.Text(status, "text/html; charset=utf-8", "<!doctype html><meta charset=utf-8><title>Keyway</title><p style=\"font:16px sans-serif;margin:3em\">" + esc + "</p>" + SourceFooterHtml());
         }
 
         // ------------------------------------------------------------------ A8 SCIM 2.0

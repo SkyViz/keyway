@@ -90,3 +90,29 @@ and `keyway-server status` shows how close each limit is, under `margins`.
 - The first sign-in binds the Keyway user to the IdP account (issuer + `sub`). A later sign-in to that user from a
   different account is refused and audited. `keyway-server sso unbind USER` removes the binding when an account
   was really replaced.
+
+## Source offer (vote 8, AGPL-3.0 section 13)
+
+The server is AGPL-3.0-only, so everyone who uses it over a network gets an offer of its source code.
+
+| Setting | Where | Default | Meaning |
+|---|---|---|---|
+| `sourceServe` | `server.json` | `true` | `false` turns the offer off. Only the copyright holder may rely on this; anyone running a modified copy must still offer its source to network users, whatever this setting says. `serve` logs a warning when it is off |
+| `sourceUrl` | `server.json` | unset | An absolute `https://` URL where you publish your copy's source. `/source` then redirects there. Use it if you change Keyway: the bundled archive is the unmodified source |
+
+Where the offer appears:
+- **What is served:**
+  - `GET /source` serves the archive;
+  - `GET /source.json` describes it (licence, version, file, size, sha256, commit, and whether the tree had local changes).
+  - Both work on the console listener and the API listener, without signing in, limited to 20 downloads a minute per address.
+- **Console:** a link on the sign-in panel and in the sidebar, and a "Source" row under Server on the Overview.
+- **API and browser access:**
+  - `openapi.json` has `info.license` (AGPL-3.0-only) and `info.x-source`;
+  - Keyway's own pages on the API listener (SSO callback, `/b/` sign-in and error pages) have a footer link.
+- **Devices:** `keyway status` prints `server source (AGPL-3.0): ...`. That line shows a URL only when `sourceUrl` is set. Otherwise it says where the source is served and that the address may not be reachable from the device, or, when the build has no archive, why there is none. Pages and console links never point at a missing archive: they show the reason instead.
+
+How the archive is made:
+- `tools/package.sh` builds `keyway-VERSION-source.tar.gz` from exactly the files git tracks, as they are on disk (the same tree it compiles). The build is reproducible: sorted, fixed times and owners, `gzip -n`.
+- Each package gets the archive in `source/`, with a manifest of the commit. The archive is also in `dist/` and listed in `SHA256SUMS`.
+- `package.sh` refuses to run without a git checkout, with untracked files, or when a tracked file looks like a key, a token or local data.
+- The server offers only an archive whose version matches its own. A unit test keeps the client and server version constants equal, since `package.sh` names the archive from one and the server looks for the other. A development build (`bin/`) has none and says so at `/source`.

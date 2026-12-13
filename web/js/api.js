@@ -34,3 +34,11 @@ export const rpc = (m, p) => post("/api/rpc", { m, p: p || {} });
 /** @param {string} tenant @param {string} token */
 export const login = (tenant, token) => post("/api/login", { tenant, token });
 export const logout = () => post("/api/logout");
+
+/** Vote 8: the AGPL-3.0 source offer, readable before sign-in. null when the operator turned it off. */
+export async function sourceInfo() {
+  try {
+    const r = await fetch("/source.json", { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return r.ok ? await r.json() : null;
+  } catch (e) { return undefined; }   // unknown: leave the links as they are
+}

@@ -4,7 +4,7 @@
 // Plain ES modules, no build step and no third-party code (panel vote 7). The URL hash only ever holds a view id.
 "use strict";
 import { el, icon, put, $ } from "./dom.js";
-import { rpc, login, logout, SignedOut } from "./api.js";
+import { rpc, login, logout, SignedOut, sourceInfo } from "./api.js";
 import { dur, notice } from "./ui.js";
 import overview from "./views/overview.js";
 import { devices, servers } from "./views/fleet.js";
@@ -190,6 +190,10 @@ window.addEventListener("hashchange", () => { if (!$("#app").hidden) route(); })
 document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
 setInterval(tick, REFRESH_MS);
 setInterval(fresh, 1000);
+
+// Vote 8: hide the AGPL-3.0 source links only when the server says there is nothing to download (offer off, or no archive
+// and no sourceUrl: the Overview's Source row then says why), never on a network error.
+sourceInfo().then((s) => { if (s === null || (s && !s.available)) document.querySelectorAll(".source-offer").forEach((p) => { /** @type {HTMLElement} */ (p).hidden = true; }); });
 
 (async () => {
   try { const s = await rpc("status"); tenantName = s.tenantName; await showApp(); }

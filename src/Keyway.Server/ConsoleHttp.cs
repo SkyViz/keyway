@@ -59,6 +59,8 @@ namespace Keyway.Server
 
         HttpResp Handle(HttpReq req)
         {
+            HttpResp src = srv.SourceHttp(req);   // vote 8: /source and /source.json, before sign-in (AGPL-3.0 section 13)
+            if (src != null) return src;
             string file;
             if (req.Method == "GET" && StaticFiles.TryGetValue(req.Path, out file))
             {

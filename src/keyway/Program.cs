@@ -93,7 +93,7 @@ Options: --home DIR (default ~/.keyway or KEYWAY_HOME), --verbose";
                 switch (cmd)
                 {
                     case "whoami": Cli.Print(c.Call("whoami", null)); return 0;
-                    case "status": Cli.Print(c.Call("whoami", null)); UpStatus(home); return 0;
+                    case "status": { JsonNode who = c.Call("whoami", null); Cli.Print(who); SourceLine(who); UpStatus(home); return 0; }
                     case "posture":
                         {
                             JsonObject f = c.PostureCached(true);
@@ -379,6 +379,20 @@ Options: --home DIR (default ~/.keyway or KEYWAY_HOME), --verbose";
         }
         Console.WriteLine("routing: " + ni["routing"] + (((bool)ni["preferDirect"]) ? ", direct path preferred when a connector offers one" : ""));
         return bad == 0 ? 0 : 1;
+    }
+
+    /// Vote 8 (X2): the server is AGPL-3.0, so device users see where to get its source. A URL only when the operator set one;
+    /// otherwise where it is served, so this never prints an address the device may not be able to reach.
+    static void SourceLine(JsonNode who)
+    {
+        JsonObject s = who == null ? null : who["source"] as JsonObject;
+        if (s == null) return;
+        string url = s["url"] == null ? null : s["url"].ToString();
+        bool have = s["available"] != null && s["available"].GetValue<bool>();
+        string note = s["note"] == null ? "" : s["note"].ToString() + " ";
+        Console.WriteLine("server source (AGPL-3.0): " + (url != null ? url
+            : have ? "served at /source on the server's console and API listeners, which may not be reachable from this device; ask your administrator"
+            : note + "Ask your administrator for the source."));
     }
 
     static void UpStatus(string home)

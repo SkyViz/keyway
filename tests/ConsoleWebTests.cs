@@ -54,7 +54,7 @@ namespace Keyway.Tests
                     Assert.False(Regex.IsMatch(text, @"<style\b"), f + " has no style element");
                     Assert.False(Regex.IsMatch(text, @"\son[a-z]+\s*=", RegexOptions.IgnoreCase), f + " has no on* handler attribute");
                     foreach (Match m in Regex.Matches(text, "(?:href|src)=\"([^\"]+)\""))
-                        Assert.True(ConsoleHttp.StaticFiles.ContainsKey(m.Groups[1].Value), f + " only references listed files (" + m.Groups[1].Value + ")");
+                        Assert.True(ConsoleHttp.StaticFiles.ContainsKey(m.Groups[1].Value) || m.Groups[1].Value == "/source", f + " only references listed files or /source (" + m.Groups[1].Value + ")");
                 }
                 if (ext == ".js")
                 {

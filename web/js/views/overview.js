@@ -35,10 +35,20 @@ export default {
           fact("Crypto", el("code", {}, s.crypto), el("span", { class: "muted" }, "ML-KEM-1024 + ECDH P-384, ML-DSA + ECDSA P-384. Post-quantum hybrid, experimental and unaudited")),
           fact("Server key", fingerprint(s.serverKey)),
           fact("Root key", fingerprint(s.rootKey)),
-          fact("Uptime", dur(s.uptimeSeconds)))),
+          fact("Uptime", dur(s.uptimeSeconds)),
+          fact("Source", ...sourceFact(s.source)))),
     ];
   },
 };
+
+/** The AGPL-3.0 offer as the server describes it (vote 8): never a checksum the server didn't compute. @param {any} src */
+function sourceFact(src) {
+  if (!src) return [el("span", {}, "Offer turned off"), el("span", { class: "muted" }, "sourceServe is false in server.json. Only the copyright holder may run without it (AGPL-3.0 section 13)")];
+  if (src.redirect) return [el("code", {}, src.url), el("span", { class: "muted" }, "/source sends people there. " + src.note)];
+  if (!src.available) return [el("span", {}, "Not bundled"), el("span", { class: "muted" }, src.note)];
+  return [el("code", {}, src.file), el("span", { class: "muted" }, num(Math.round(src.bytes / 1024)) + " KB · sha256 " + src.sha256.slice(0, 16) + "… · " +
+    (src.commit ? "commit " + src.commit.slice(0, 12) + (src.dirty ? " with local changes" : "") : "commit not recorded") + ". AGPL-3.0, served at /source")];
+}
 
 /** @param {string} label @param {string} value @param {any} sub @param {boolean} [lead] */
 const stat = (label, value, sub, lead) =>

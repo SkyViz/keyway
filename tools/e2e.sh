@@ -33,7 +33,7 @@ step "console files (vote 7)"
 CF=0; CFN=0
 # The list comes from index.html itself (every href/src), so it can't drift from the page; ConsoleWebTests checks it
 # against ConsoleHttp.StaticFiles.
-for f in / $(grep -o '\(href\|src\)="/[^"]*"' web/index.html | sed 's/.*="\(.*\)"/\1/' | sort -u); do
+for f in / $(grep -o '\(href\|src\)="/[^"]*"' web/index.html | sed 's/.*="\(.*\)"/\1/' | sort -u | grep -v '^/source$'); do
   CFN=$((CFN+1))
   H=$(curl -s -D - -o /dev/null "http://$CON$f" | tr -d '\r')
   case "$f" in /) want="text/html";; *.css) want="text/css";; *) want="text/javascript";; esac
@@ -43,6 +43,20 @@ done
 [ "$CF" = "$CFN" ] && [ "$CFN" -ge 10 ] && ok "console: all $CFN files served with their type, CSP and Trusted Types" || bad "failed: console files ($CF of $CFN)"
 curl -s -o /dev/null -w "%{http_code}" "http://$CON/js/" | grep -q 404 && curl -s --path-as-is -o /dev/null -w "%{http_code}" "http://$CON/js/../server.json" | grep -q 404 \
   && ok "console: no directory listing or path outside the list" || bad "failed: console serves something off its list"
+
+step "source offer (vote 8, AGPL-3.0 section 13)"
+SJ=$(curl -s "http://$CON/source.json")
+if [ -n "${KW_PKG:-}" ]; then
+  curl -s -o "$W/src.tgz" "http://$CON/source"; GOT=$(sha256sum "$W/src.tgz" | cut -d' ' -f1); WHY=""
+  echo "$SJ" | grep -q "\"sha256\":\"$GOT\"" && cmp -s "$W/src.tgz" "$KW_PKG"/source/keyway-*-source.tar.gz || WHY="$WHY /source or /source.json differs from the bundled archive;"
+  [ -f dist/SHA256SUMS ] && grep -qE "^$GOT [ *]keyway-.*-source.tar.gz$" dist/SHA256SUMS || WHY="$WHY not in dist/SHA256SUMS;"
+  diff <(tar -tzf "$W/src.tgz" | sed 's,^[^/]*/,,' | sort) <(git ls-files | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done | sort) > "$W/src.diff" || WHY="$WHY file list differs from git ls-files;"
+  [ -z "$WHY" ] && ok "package: /source serves the bundled archive, its sha256 is in /source.json and SHA256SUMS, and it holds exactly the tracked files" || bad "failed: package source offer:$WHY"   # alt: dev check below
+else
+  R=$(curl -s -o /dev/null -w "%{http_code}" "http://$CON/source")
+  [ "$R" = 404 ] && echo "$SJ" | grep -q '"available":false' && curl -s "http://$CON/source" | grep -q "no bundled source archive" \
+    && ok "dev build: /source says plainly there is no bundled archive" || bad "failed: dev /source: $R $SJ"
+fi
 
 step "policy"
 cat > "$W/policy.json" <<EOF
@@ -92,6 +106,7 @@ echo "$R" | grep -q '"ok":true' && ok "keyway up: HTTP CONNECT reaches it too" |
 curl -s --max-time 10 --proxy socks5h://127.0.0.1:$UP "http://example.com/" >/dev/null 2>&1 && bad "keyway up dialled the internet" || ok "keyway up refuses non-Keyway names (never dials them)"
 $K status --home "$D/alice" | grep -q "local auth: owner" && ok "status shows the local-auth mode: $($K status --home "$D/alice" | grep 'local proxy')" || bad "status: $($K status --home "$D/alice")"
 $K ping console-http --count 2 --home "$D/alice" | grep -q "2/2 sessions" && ok "keyway ping opened 2 audited sessions" || bad "ping"
+$K status --home "$D/alice" | grep -q "^server source (AGPL-3.0): " && ok "keyway status shows the server's AGPL-3.0 source offer" || bad "failed: status has no source line"
 $K netcheck --home "$D/alice" | grep -q "relay .*TCP" && ok "keyway netcheck reaches control and relay" || bad "netcheck: $($K netcheck --home "$D/alice" 2>&1)"
 $KS audit list --limit 50 --data "$D/srv" | grep -q '"purpose": "ping"' && ok "pings are in the audit log" || bad "ping not audited"
 $KS sessions --data "$D/srv" >/dev/null && ok "sessions list works" || bad "failed: sessions list works"

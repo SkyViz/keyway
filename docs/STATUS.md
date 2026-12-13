@@ -6,7 +6,7 @@ outside cryptographers. Don't rely on it to protect anything important until it 
 
 Legend: ✅ implemented and covered by a test · ◐ partly implemented (what's missing is listed) · **X** cannot be built
 on WORKSTATION (the blocker is listed in [list X](#list-x-cannot-be-built-here)).
-Feature numbers are from [`../../FEATURES.md`](../../FEATURES.md) Part 4. Tests: `tools/build.sh test` (162 tests, also run with `KEYWAY_CRYPTO=bc`; `tools/e2e.sh` 41 checks)
+Feature numbers are from [`../../FEATURES.md`](../../FEATURES.md) Part 4. Tests: `tools/build.sh test` (165 tests, also run with `KEYWAY_CRYPTO=bc`; `tools/e2e.sh` 43 checks)
 and `tools/e2e.sh` (33 process-level checks, including an HA takeover after a hard kill). Both pass on WORKSTATION
 (Windows 11, .NET 10) with Windows CNG and with BouncyCastle only (`KEYWAY_CRYPTO=bc`, the macOS/BSD path).
 Platforms: [PLATFORMS.md](PLATFORMS.md). Comparison with Tailscale and Twingate: [PARITY.md](PARITY.md).
@@ -90,7 +90,7 @@ Platforms: [PLATFORMS.md](PLATFORMS.md). Comparison with Tailscale and Twingate:
 | F62 | MCP server for AI agents | ✅ | `keyway mcp` (as the user: ls, status; `--allow-connect` adds forwards and JIT requests, all policy-checked by the server) and `keyway-server mcp` (admin, over the REST API with an API key so root.key stays offline; read-only unless `--allow-writes` and a key with `sessions:write`) | ClientsE2E.C07, OpsE2E.O10 |
 | F63 | Self-hostable single binary, HA option | ◐ | One process; service units for every OS; `serve --standby` on the same data folder takes over when the active process stops or dies (exclusive lock; clients list both addresses). Tested with two processes on one local disk: it survives a process crash, not the loss of the machine (keys are DPAPI-bound on Windows; elsewhere they would sit on shared storage). `serve` fences itself: if its serving path stalls (the state lock or the control accept loop) for 45 s, it kills itself without a crash dump, the standby takes over and audits it, and `service install --ha` brings the fenced node back as a standby. A frozen process (SIGSTOP, a paused VM) or a dead host still needs an external watchdog | OpsE2E.O12/O18, e2e.sh |
 | F64 | Offline operation on cached policy | ✅ | `keyway offline` fetches signed offline grants for unconditional rules; when control is down, sessions use them on the direct path | DataPlaneE2E.D08 |
-| F65 | Open source, open policy format | ◐ | SPDX headers everywhere, license split decided (0006), .NET runtime license and notices shipped in packages. Full AGPL-3.0 and Apache-2.0 texts in `LICENSES/` (2026-12-13). Missing: the AGPL section 13 source offer to network users in the console and API, publishing: list X | |
+| F65 | Open source, open policy format | ◐ | SPDX headers everywhere, license split decided (0006), .NET runtime license and notices shipped in packages. Full AGPL-3.0 and Apache-2.0 texts in `LICENSES/` (2026-12-13). AGPL section 13 source offer (vote 8): packages bundle a reproducible archive of the built tree, served at `/source` on the console and API, linked from the console, `openapi.json`, Keyway's own `/b/` and SSO pages and `keyway status` (docs/OPERATIONS.md). Missing: publishing: list X | SourceOfferTests.*, e2e.sh |
 | F66 | Free self-hosted; free hosted tier | ◐ | Self-hosted works; multi-tenant mode exists. Hosted service: list X | |
 
 ## Panel items outside F1–F66
@@ -159,8 +159,8 @@ deadlines (R2), per-route API key scopes (R3), RELP (R4) and `allowedEmails` (R5
   with real collectors.
 - **Console (vote 7):** redesigned on the modern web platform (`console/README.md`). Still to do: run `tsc --noEmit` over the
   `// @ts-check` JSDoc in CI, and an outside accessibility review.
-- **Licenses (R6):** the full texts are in `LICENSES/` (2026-12-13). Still to do: the AGPL section 13 source offer to
-  network users in the console and API.
+- **Licenses (R6, vote 8):** the full texts are in `LICENSES/`, and the AGPL section 13 source offer is built (2026-12-13).
+  A public download of the source depends on the owner's decision to publish the repository.
 - **CI (R7):** the workflow is ready in `ci/` and inactive until the owner agrees to the Actions minutes.
 - **HA across machines:** the lock is per data folder; a second machine needs storage with working locks.
 

@@ -64,6 +64,8 @@ namespace Keyway.Server
             try
             {
                 if (req.Method == "GET" && req.Path == "/health") return HttpResp.Json(200, "{\"ok\":true}");
+                HttpResp src = SourceHttp(req);   // vote 8: the AGPL-3.0 source offer, also to API and browser-access users
+                if (src != null) return src;
                 if (req.Method == "GET" && req.Path == "/oidc/callback") return OidcCallback(req);
                 if (req.Path.StartsWith("/scim/v2/"))
                 {

@@ -79,7 +79,12 @@ namespace Keyway.Server
 
         HttpResp Rest(HttpReq req)
         {
-            if (req.Path == "/openapi.json") return HttpResp.Json(200, OpenApi().ToJsonString());
+            if (req.Path == "/openapi.json") {
+                JsonObject doc = OpenApi();
+                JsonObject si = SourceInfo();   // vote 8: where API users get the source (absent when the offer is off)
+                if (si != null) ((JsonObject)doc["info"])["x-source"] = Cfg.SourceUrl ?? "/source";
+                return HttpResp.Json(200, doc.ToJsonString());
+            }
             string auth = req.Header("Authorization") ?? "";
             ApiKey key = null; string tenant = null;
             if (auth.StartsWith("Bearer kwapi_"))
@@ -207,6 +212,8 @@ namespace Keyway.Server
             JsonObject doc = new JsonObject();
             doc["openapi"] = "3.0.3";
             JsonObject info = new JsonObject(); info["title"] = "Keyway admin API"; info["version"] = "1"; info["description"] = "EXPERIMENTAL, UNAUDITED. Keys: keyway-server apikey create NAME --scope read|write.";
+            // The license URL is the licence text; the source itself is in x-source (vote 8, P2: absolute, never built from the Host header).
+            JsonObject lic = new JsonObject(); lic["name"] = "AGPL-3.0-only"; lic["url"] = "https://www.gnu.org/licenses/agpl-3.0.html"; info["license"] = lic;
             doc["info"] = info;
             JsonObject comp = new JsonObject(), ss = new JsonObject(), bearer = new JsonObject();
             bearer["type"] = "http"; bearer["scheme"] = "bearer"; ss["apiKey"] = bearer; comp["securitySchemes"] = ss;

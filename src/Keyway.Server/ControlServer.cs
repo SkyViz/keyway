@@ -39,6 +39,11 @@ namespace Keyway.Server
         public bool WsPublic;
         public string WsCert;
         public string WsCertPasswordEnv;
+        // F65, vote 8: the AGPL-3.0 section 13 source offer (SourceOffer.cs). SourceUrl: an absolute https URL where a modified
+        // copy's source is published (/source then redirects there). SourceServe=false turns the offer off: only for the copyright
+        // holder's own deployments, it never releases anyone running a modified copy from section 13.
+        public string SourceUrl;
+        public bool SourceServe = true;
     }
 
     sealed class Ctx
@@ -124,6 +129,7 @@ namespace Keyway.Server
         {
             Cfg = JsonSerializer.Deserialize<ServerConfig>(File.ReadAllText(P("server.json")), Store.Json);
             if (Configure != null) Configure(Cfg);
+            LoadSourceOffer();
             Key = KeyFile.LoadSigning(P("server.key"));
             RootPub = PublicKey.Parse(File.ReadAllText(P("root.pub")).Trim());
             mfaSeal = SealKey.ImportPrivate(KeyFile.Read(P("mfa.key")));
@@ -597,7 +603,8 @@ namespace Keyway.Server
                         bool mfa; lock (St.Sync) mfa = St.D.Mfa.Any(x => x.TenantId == n.TenantId && x.User == n.User);
                         return O("user", n.User, "device", n.Name, "nodeId", n.Id, "tenant", n.TenantId, "groups", g, "signed", n.Signed,
                                  "mfaEnrolled", mfa, "mfaAt", n.MfaAt, "crypto", Suite.Id, "tags", n.Tags == null ? null : string.Join(",", n.Tags),
-                                 "keyExpiresAt", n.KeyExpiresAt, "guest", n.Guest, "ephemeral", n.Ephemeral, "posture", n.Posture);
+                                 "keyExpiresAt", n.KeyExpiresAt, "guest", n.Guest, "ephemeral", n.Ephemeral, "posture", n.Posture,
+                                 "source", SourceInfo());   // vote 8 (X2): device users get the AGPL-3.0 offer in `keyway status`
                     }
                 case "ls":
                     {
@@ -971,7 +978,8 @@ namespace Keyway.Server
                             "pendingApprovals", pending, "resources", pol.Resources.Count, "rules", pol.Rules.Count, "sites", pol.Sites.Count,
                             "relaySessions", Relay == null ? 0 : Relay.Sessions, "relayBytes", Relay == null ? 0 : Relay.Bytes,
                             "serverKey", Key.Public.Fingerprint, "rootKey", RootPub.Fingerprint, "uptimeSeconds", (long)(DateTime.UtcNow - started).TotalSeconds,
-                            "margins", Margins(tenant, pol));
+                            "margins", Margins(tenant, pol),
+                            "source", SourceInfo());   // vote 8: the AGPL-3.0 offer as the server sees it, for the console
                     }
                 case "token.create":
                     {

@@ -41,6 +41,8 @@ The web admin console is in [`../web/`](../web/). The server serves it from `src
 - Auto-refresh makes one RPC every 10 s at most, rotating through the view's sources, and pauses while the tab is
   hidden. The header shows "updated N s ago", and a failed refresh shows a stale banner.
 - Every destructive action asks in a dialog that names its exact target.
+- The AGPL-3.0 source offer (vote 8): `/source` links on the sign-in panel and in the sidebar, and a Source row on the
+  Overview. The links hide only when `/source.json` says the offer is off. See `docs/OPERATIONS.md`.
 
 **Honest visuals:**
 - The access map and the audit hash-chain strip show only what the RPCs return.

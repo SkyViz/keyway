@@ -287,3 +287,38 @@ Direction (unslop):
 - P2, P3, P4 and P5 voted a.
 - P1 voted b because a verify still running at sign-out could restore "Intact". That was fixed after the vote with an epoch counter in audit.js.
 - P5's note was also fixed: load-once sources (the policy) no longer age the "updated" time.
+
+## Vote 8: AGPL-3.0 section 13 source offer (2026-12-13)
+
+The proposal and the options:
+- **Q1, where the source comes from:**
+  - A: a bundled archive served at `/source`;
+  - B: a URL setting only;
+  - C: A, plus dev builds writing the archive too.
+- **Q2:** where the offer appears.
+- **Q3:** an off switch.
+
+| Seat | Q1 | Q2 | Q3 | Amendments |
+|---|---|---|---|---|
+| P1 security | A | ok | b | Check content as well as names in the leak guard (PEM private keys, `kwapi_` and console tokens, .env/.p12/.pem/server.json). `sourceUrl` must be an absolute https URL checked at load, with nothing from the request in the redirect. A per-address limit |
+| P2 network | A | change | b | Serve raw bytes (never re-encoded), `application/gzip`, Content-Length and Content-Disposition. 64 KB writes, so the send timeout applies per piece. A per-address limit. An absolute `info.license.url`. The 302 is `no-store` |
+| P3 product | C | change | a | Also reach device users and browser-access users. `/source.json` says when it redirects and invents no checksum |
+| P4 maintainer | A | ok | a | A reproducible archive (sorted, fixed mtime and owner, `gzip -n`). Refuse untracked files anywhere in the tree. Record the commit and a dirty flag. Stop without `.git`. e2e under `KW_PKG` plus unit tests |
+| P5 operations | A | ok | b | Serve only an archive whose version matches the server. ETag = sha256. A `sourceServe` switch |
+
+**Decided by the panel:**
+- Q1 A, 4 of 5.
+- Q2 as proposed, with the compatible amendments above.
+
+**Arbitration (2 of 3 decides):**
+- **X1, the off switch `sourceServe` (default true):** adopted 3/3. The copyright holder isn't bound by section 13, and `--api-public` is a real mode. To cover the footgun, `serve` logs a warning when it is off, and the docs say it never releases anyone running a modified copy.
+- **X2, P3's reach:**
+  - the footer on Keyway's own `/b/` pages: adopted 3/3;
+  - a `source` field in the device's `whoami`, printed by `keyway status`: adopted 2/3.
+  - Arbiter 3 objected that the line could print an address the device can't reach. It therefore prints a URL only when `sourceUrl` is set, and otherwise says where the source is served.
+
+**8b (review of the built change): 2 of 5. Fixed:**
+- P2: the download limit used raw addresses, so an IPv6 /64 could rotate, and a full table cleared everyone's counts. It now uses `AcceptGate.KeyFor` buckets, drops only earlier minutes, and refuses new addresses when still full.
+- P3: with no archive and no `sourceUrl`, `keyway status`, the page footers and the console links still pointed at a 404. They now show the reason, and the device line says the address may not be reachable.
+- P4: two version constants could drift apart. A unit test keeps `NodeHome.Version` equal to `KeywayServer.Version`.
+- Also done from the notes: 304 on `If-None-Match` (P5), and the leak check fails if grep can't read a file (P1).

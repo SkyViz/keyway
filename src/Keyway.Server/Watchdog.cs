@@ -66,6 +66,7 @@ namespace Keyway.Server
         {
             ServerConfig c = System.Text.Json.JsonSerializer.Deserialize<ServerConfig>(File.ReadAllText(P("server.json")), Store.Json);
             CheckFence(c.FenceAfterSeconds);
+            CheckSourceUrl(c.SourceUrl);
         }
 
         /// Tests call this directly with short times.

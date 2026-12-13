@@ -111,8 +111,8 @@ namespace Keyway.Core
         }
 
         static readonly Dictionary<int, string> Reasons = new Dictionary<int, string> {
-            { 200, "OK" }, { 204, "No Content" }, { 302, "Found" }, { 400, "Bad Request" }, { 401, "Unauthorized" }, { 403, "Forbidden" },
-            { 404, "Not Found" }, { 405, "Method Not Allowed" }, { 413, "Payload Too Large" }, { 500, "Internal Server Error" } };
+            { 200, "OK" }, { 204, "No Content" }, { 302, "Found" }, { 304, "Not Modified" }, { 400, "Bad Request" }, { 401, "Unauthorized" }, { 403, "Forbidden" },
+            { 404, "Not Found" }, { 405, "Method Not Allowed" }, { 413, "Payload Too Large" }, { 429, "Too Many Requests" }, { 500, "Internal Server Error" } };
 
         void Serve(TcpClient c, AcceptGate.Lease lease)
         {
@@ -166,7 +166,7 @@ namespace Keyway.Core
                     StringBuilder h = new StringBuilder();
                     h.Append("HTTP/1.1 ").Append(resp.Status).Append(' ').Append(reason).Append("\r\n");
                     h.Append("Content-Type: ").Append(resp.ContentType).Append("\r\n");
-                    h.Append("Content-Length: ").Append(resp.Body.Length).Append("\r\n");
+                    if (resp.Status != 304) h.Append("Content-Length: ").Append(resp.Body.Length).Append("\r\n");   // a 304 must not claim a 0-byte body (RFC 9110 8.6)
                     h.Append("Connection: close\r\n");
                     if (!resp.Raw)
                     {
@@ -177,7 +177,8 @@ namespace Keyway.Core
                     h.Append("\r\n");
                     byte[] hb = Encoding.ASCII.GetBytes(h.ToString());
                     s.Write(hb, 0, hb.Length);
-                    s.Write(resp.Body, 0, resp.Body.Length);
+                    // Vote 8 (P2): 64 KB writes, so the 10 s send timeout applies to each piece, not to a whole large body on a slow link.
+                    for (int off = 0; off < resp.Body.Length; off += 65536) s.Write(resp.Body, off, Math.Min(65536, resp.Body.Length - off));
                     s.Flush();
                 }
                 catch (Exception) { }
