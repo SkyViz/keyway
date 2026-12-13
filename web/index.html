@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keyway console</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <strong>Keyway</strong> <span class="muted" id="tenant"></span>
+  <span class="badge" title="Experimental: not yet reviewed by outside cryptographers">post-quantum hybrid · experimental</span>
+  <nav id="nav" hidden>
+    <button data-tab="overview">Overview</button>
+    <button data-tab="devices">Devices</button>
+    <button data-tab="sessions">Sessions</button>
+    <button data-tab="access">Access</button>
+    <button data-tab="approvals">Approvals</button>
+    <button data-tab="servers">Servers</button>
+    <button data-tab="audit">Audit</button>
+    <button data-tab="enroll">Enroll</button>
+    <button id="logout">Sign out</button>
+  </nav>
+</header>
+<main>
+  <section id="login">
+    <h1>Sign in</h1>
+    <form id="loginForm">
+      <label>Organization (tenant) <input id="loginTenant" value="default" autocomplete="organization"></label>
+      <label>Console token <input id="loginToken" type="password" autocomplete="current-password" placeholder="kwc1..."></label>
+      <button type="submit">Sign in</button>
+      <p class="error" id="loginError"></p>
+    </form>
+    <p class="muted">The console token was shown once by <code>keyway-server init</code>. Rotate it with <code>keyway-server console-token</code>.</p>
+  </section>
+  <section id="view" hidden></section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

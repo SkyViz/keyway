@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Process-level end-to-end check: the real programs, as separate processes, on 127.0.0.1 only.
+# server (control + relay + console) <- connector (site "home") ; alice and bob as users.
+# The "resource" is the server's own console port, reached THROUGH the tunnel with curl.
+# Usage: tools/build.sh && tools/e2e.sh        (ports 17443-17446, 17490; override with KW_BASE=27443)
+set -u   # no pipefail: several checks pipe an expected non-zero exit (a refusal) into grep
+cd "$(dirname "$0")/.."
+B=${KW_BASE:-17443}
+CTL=127.0.0.1:$B; RLY=127.0.0.1:$((B+1)); CON=127.0.0.1:$((B+2)); FWD=$((B+47))
+W=$(mktemp -d "${TMPDIR:-/tmp}/keyway-e2e.XXXXXX")
+D=$(cygpath -w "$W" 2>/dev/null || echo "$W")
+wpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf "%s" "$1"; fi; }   # Windows paths for the .NET tools under Git Bash; as-is elsewhere
+if [ -n "${KW_PKG:-}" ]; then KS="$KW_PKG/keyway-server"; KC="$KW_PKG/keyway-connector"; K="$KW_PKG/keyway"   # test an unpacked package
+else KS="dotnet bin/keyway-server.dll"; KC="dotnet bin/keyway-connector.dll"; K="dotnet bin/keyway.dll"; fi
+PIDS=(); fail=0
+cleanup() { for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; }
+trap cleanup EXIT
+ok()  { echo "  ok   $*"; }
+bad() { echo "  FAIL $*"; fail=1; }
+step() { echo "== $*"; }
+
+step "init + serve"
+$KS init --data "$D/srv" --listen $CTL --relay-listen $RLY --console-listen $CON > "$W/init.txt" || { cat "$W/init.txt"; exit 1; }
+grep -q "console token" "$W/init.txt" && ok "server initialized ($(grep 'root key' "$W/init.txt" | awk '{print $4}'))"
+$KS serve --data "$D/srv" > "$W/server.log" 2>&1 & PIDS+=($!)
+for i in $(seq 50); do curl -s "http://$CON/api/health" >/dev/null && break; sleep 0.2; done
+curl -s "http://$CON/api/health" | grep -q kw-pq-hybrid-v1 && ok "server up, console health reports kw-pq-hybrid-v1" || bad "server not up"
+
+step "policy"
+cat > "$W/policy.json" <<EOF
+{ "version": 1,
+  "groups": { "staff": { "users": ["alice"] } },
+  "sites": { "home": {} },
+  "resources": { "console-http": { "site": "home", "address": "$CON", "protocol": "http" },
+                 "vm-ssh": { "site": "home", "address": "127.0.0.1:22", "protocol": "ssh" } },
+  "rules": [ { "name": "staff-console", "who": ["group:staff"], "to": ["resource:console-http", "resource:vm-ssh"], "record": true } ],
+  "crypto": { "requirePq": true } }
+EOF
+$KS policy check "$W/policy.json" && $KS policy set "$(wpath "$W/policy.json")" --data "$D/srv" >/dev/null && ok "policy checked and set"
+echo '{ "version": 1, "crypto": { "requirePq": false } }' > "$W/bad.json"
+$KS policy check "$W/bad.json" 2>&1 | grep -q "requirePq must be true" && ok "policy that disables post-quantum is rejected"
+
+step "connector"
+TOK=$($KS token create --kind connector --site home --data "$D/srv" 2>/dev/null)
+$KC enroll --server $CTL --token "$TOK" --name home-gw --home "$D/conn" && ok "connector enrolled"
+$KC run --home "$D/conn" > "$W/connector.log" 2>&1 & CPID=$!; PIDS+=($!)
+for i in $(seq 50); do grep -q "connected to control" "$W/connector.log" && break; sleep 0.2; done
+grep -q "connected to control" "$W/connector.log" && ok "connector connected (outbound only)" || bad "connector not connected"
+
+step "users"
+$K enroll --server $CTL --token "$($KS token create --kind user --user alice --data "$D/srv" 2>/dev/null)" --name alice-pc --home "$D/alice" >/dev/null && ok "alice enrolled"
+$K enroll --server $CTL --token "$($KS token create --kind user --user bob --data "$D/srv" 2>/dev/null)" --name bob-pc --home "$D/bob" >/dev/null && ok "bob enrolled"
+$K ls --home "$D/alice" | grep -q "console-http" && ok "alice: ls shows console-http"
+[ "$($K ls --home "$D/bob")" = "Nothing is shared with you yet." ] && ok "bob: ls shows nothing"
+
+step "tunnel"
+$K open console-http --port $FWD --home "$D/alice" > "$W/alice-open.log" 2>&1 & PIDS+=($!)
+for i in $(seq 50); do grep -q Forwarding "$W/alice-open.log" && break; sleep 0.2; done
+R=$(curl -s --max-time 10 "http://127.0.0.1:$FWD/api/health")
+echo "$R" | grep -q '"ok":true' && ok "alice reaches the resource through the PQ tunnel: $R" || bad "tunnel: '$R' $(cat "$W/alice-open.log")"
+$K open console-http --port $((FWD+1)) --home "$D/bob" > "$W/bob-open.log" 2>&1 & PIDS+=($!)
+sleep 2; curl -s --max-time 5 "http://127.0.0.1:$((FWD+1))/api/health" >/dev/null
+sleep 1; grep -q "No rule gives you access" "$W/bob-open.log" && ok "bob refused with a clear reason: $(grep refused "$W/bob-open.log" | head -1)" || bad "bob not refused: $(cat "$W/bob-open.log")"
+$K ssh-config --home "$D/alice" | grep -q "ProxyCommand" && ok "ssh-config generated"
+
+step "keyway up, ping, netcheck, sessions"
+UP=$((FWD+5))
+$K up --port $UP --home "$D/alice" > "$W/alice-up.log" 2>&1 & PIDS+=($!)
+for i in $(seq 50); do grep -q "Keyway is up" "$W/alice-up.log" && break; sleep 0.2; done
+R=$(curl -s --max-time 15 --proxy socks5h://127.0.0.1:$UP "http://console-http.keyway/api/health")
+echo "$R" | grep -q '"ok":true' && ok "keyway up: curl --proxy socks5h reaches console-http.keyway" || bad "keyway up socks: '$R' $(cat "$W/alice-up.log")"
+R=$(curl -s --max-time 15 --proxytunnel --proxy http://127.0.0.1:$UP "http://console-http.keyway/api/health")
+echo "$R" | grep -q '"ok":true' && ok "keyway up: HTTP CONNECT reaches it too" || bad "keyway up connect: '$R'"
+curl -s --max-time 10 --proxy socks5h://127.0.0.1:$UP "http://example.com/" >/dev/null 2>&1 && bad "keyway up dialled the internet" || ok "keyway up refuses non-Keyway names (never dials them)"
+$K status --home "$D/alice" | grep -q "local auth: owner" && ok "status shows the local-auth mode: $($K status --home "$D/alice" | grep 'local proxy')" || bad "status: $($K status --home "$D/alice")"
+$K ping console-http --count 2 --home "$D/alice" | grep -q "2/2 sessions" && ok "keyway ping opened 2 audited sessions" || bad "ping"
+$K netcheck --home "$D/alice" | grep -q "relay .*TCP" && ok "keyway netcheck reaches control and relay" || bad "netcheck: $($K netcheck --home "$D/alice" 2>&1)"
+$KS audit list --limit 50 --data "$D/srv" | grep -q '"purpose": "ping"' && ok "pings are in the audit log" || bad "ping not audited"
+$KS sessions --data "$D/srv" >/dev/null && ok "sessions list works"
+
+step "admin"
+$KS audit list --limit 100 --data "$D/srv" | grep -q '"result": "denied"' && ok "denial is in the audit log"
+$KS audit verify --data "$D/srv" | grep -q intact && ok "audit chain and signatures verified (online)"
+$KS nodes --data "$D/srv" | grep -q '"online": true' && ok "nodes list shows online devices"
+RECOK=""; for i in $(seq 25); do   # any of the recordings (one per session) holds the console request
+  for REC in "$W/conn/recordings/"*.kwrec; do [ -f "$REC" ] && $KS recording show "$(wpath "$REC")" --data "$D/srv" 2>/dev/null | grep -q "api/health" && RECOK=1 && break; done
+  [ -n "$RECOK" ] && break; sleep 0.4; done
+[ -n "$RECOK" ] && ok "session recording decrypts with the org key and shows the request" || bad "no recording shows the console request"
+if command -v cygpath >/dev/null 2>&1; then
+  grep -q "BEGIN\|mldsaSeed" "$W/srv/server.key" "$W/alice/device.key" && bad "plaintext key on disk" || ok "keys on disk are DPAPI-protected"
+else   # Linux, macOS, BSD: owner-only files (0600) in owner-only folders
+  M=$(stat -c %a "$W/srv/server.key" "$W/alice/device.key" 2>/dev/null || stat -f %Lp "$W/srv/server.key" "$W/alice/device.key")
+  [ "$(echo $M)" = "600 600" ] && ok "key files are owner-only (0600)" || bad "key file modes: $M"
+fi
+
+step "revoke"
+BOB=$(grep -o '"nodeId": *"[^"]*"' "$D/bob/node.json" | sed 's/.*"\(n_[^"]*\)"/\1/')
+$KS nodes revoke "$BOB" --data "$D/srv" >/dev/null && $K ls --home "$D/bob" 2>&1 | grep -q "revoked" && ok "revoked device refused at the handshake"
+CONN=$(grep -o '"nodeId": *"[^"]*"' "$D/conn/node.json" | sed 's/.*"\(n_[^"]*\)"/\1/')
+$KS nodes revoke "$CONN" --data "$D/srv" >/dev/null
+for i in $(seq 75); do kill -0 $CPID 2>/dev/null || break; sleep 0.2; done
+kill -0 $CPID 2>/dev/null && { kill $CPID; RC=still-running; } || { wait $CPID; RC=$?; }
+[ $RC = 3 ] && ok "revoked connector stopped with exit code 3" || bad "connector exit code $RC"
+$KC run --home "$D/conn" >/dev/null 2>&1; RC=$?
+[ $RC = 3 ] && ok "a restart (as a service manager would) exits 3 at once, no reconnect loop" || bad "restart exit code $RC"
+
+step "HA: standby takes over when the active server dies"
+SB=127.0.0.1:$((B+10)); SBR=127.0.0.1:$((B+11)); SBC=127.0.0.1:$((B+12))
+$KS serve --data "$D/srv" --standby --listen $SB --relay-listen $SBR --console-listen $SBC > "$W/standby.log" 2>&1 & PIDS+=($!)
+sleep 2
+curl -s "http://$SBC/api/health" >/dev/null && bad "standby listening while the active server runs" || ok "standby waits (no listener) while the active server holds the lock"
+kill -9 ${PIDS[0]} 2>/dev/null; kill ${PIDS[0]} 2>/dev/null
+for i in $(seq 50); do curl -s "http://$SBC/api/health" >/dev/null && break; sleep 0.2; done
+curl -s "http://$SBC/api/health" | grep -q kw-pq-hybrid-v1 && ok "standby took over after the active process was killed" || bad "standby did not take over"
+$KS nodes list --data "$D/srv" --server $SB 2>&1 | grep -q "alice" && ok "the standby serves the same devices (shared data folder)" || bad "standby state"
+
+cleanup; trap - EXIT
+$KS audit verify --offline --data "$D/srv" | grep -q intact && ok "audit verified offline after shutdown"
+echo; [ $fail = 0 ] && echo "E2E PASSED (work dir $W)" || { echo "E2E FAILED (logs in $W)"; exit 1; }

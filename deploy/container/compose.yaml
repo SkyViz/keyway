@@ -1,0 +1,25 @@
+# Keyway server with Docker Compose (A21). UNTESTED: no container runtime was available where this was written.
+# First run (once):  docker compose run --rm keyway-server init --data /data --listen 0.0.0.0:7443 --relay-listen 0.0.0.0:7444 \
+#                      --console-listen 0.0.0.0:7480 --public-relay YOUR-HOST:7444
+# Then:              docker compose up -d
+# The console (7480) is published on the host's loopback only; reach it with an SSH tunnel.
+services:
+  keyway-server:
+    build: { context: ../.., dockerfile: deploy/container/Dockerfile }
+    image: keyway-server:local
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes: ["keyway-data:/data"]
+    command: ["serve", "--data", "/data", "--api", "0.0.0.0:7481", "--api-public", "--api-cert", "/data/api.pfx", "--api-cert-password-env", "KEYWAY_API_CERT_PASSWORD"]
+    environment:
+      KEYWAY_API_CERT_PASSWORD: ${KEYWAY_API_CERT_PASSWORD:-}
+    ports:
+      - "7443:7443"
+      - "7444:7444"
+      - "7481:7481"
+      - "127.0.0.1:7480:7480"
+volumes:
+  keyway-data: {}

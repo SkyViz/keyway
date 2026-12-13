@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><AssemblyName>keyway-server</AssemblyName></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Keyway.Core/Keyway.Core.csproj" />
+    <ProjectReference Include="../Keyway.Crypto.Bc/Keyway.Crypto.Bc.csproj" />
+    <ProjectReference Include="../Keyway.Server/Keyway.Server.csproj" />
+    <ProjectReference Include="../Keyway.Node/Keyway.Node.csproj" />
+  </ItemGroup>
+</Project>

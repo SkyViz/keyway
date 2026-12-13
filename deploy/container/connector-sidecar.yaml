@@ -1,0 +1,42 @@
+# Keyway connector as a Kubernetes sidecar (A21 / F61). UNTESTED: no cluster was available where this was written.
+# The connector shares the pod's network namespace, so a resource address of 127.0.0.1:8080 reaches the app container
+# and nothing else; the pod needs no Service or Ingress for Keyway users.
+#
+# 1. Create an enrollment token:   keyway-server token create --kind connector --site k8s-web
+# 2. kubectl create secret generic keyway-connector-token --from-literal=token=TOKEN --from-literal=server=HOST:7443
+# 3. In the policy: "web": { "site": "k8s-web", "address": "127.0.0.1:8080", "protocol": "http" }
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 1          # one connector per pod; more replicas = more connectors for the same site (HA)
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      initContainers:
+        - name: keyway-enroll          # enrolls once; the key stays in the volume (use a PVC to keep it across pods)
+          image: registry.example/keyway-server:0.1.0-dev
+          command: ["/bin/sh", "-c"]
+          args:
+            - '[ -f /keyway/node.json ] || /opt/keyway/keyway-connector enroll --home /keyway --server "$KEYWAY_SERVER" --token "$KEYWAY_TOKEN" --name "$HOSTNAME"'
+          env:
+            - { name: KEYWAY_TOKEN, valueFrom: { secretKeyRef: { name: keyway-connector-token, key: token } } }
+            - { name: KEYWAY_SERVER, valueFrom: { secretKeyRef: { name: keyway-connector-token, key: server } } }
+          volumeMounts: [ { name: keyway, mountPath: /keyway } ]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      containers:
+        - name: app
+          image: nginxinc/nginx-unprivileged:stable
+          ports: [ { containerPort: 8080 } ]
+        - name: keyway-connector
+          image: registry.example/keyway-server:0.1.0-dev
+          command: ["/opt/keyway/keyway-connector"]
+          args: ["run", "--home", "/keyway", "--allow", "127.0.0.1:8080"]
+          volumeMounts: [ { name: keyway, mountPath: /keyway } ]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 256Mi } }
+      volumes:
+        - { name: keyway, emptyDir: {} }   # replace with a PVC so the enrolled key survives pod restarts

@@ -1,0 +1,8 @@
+# keyway relay on your own domain, registered with the hosted console (mode 3). Draft.
+mode: relay
+console: https://example.<console-domain>   # your organization on the hosted console
+public_name: relay.example.com              # proven with a DNS TXT record at enrollment
+enroll_token_env: KEYWAY_ENROLL_TOKEN       # one-time token from the console; never stored in this file
+listen: [":443", "udp/:3478"]
+tls: { acme: true }                         # key exchange X25519MLKEM768 only
+crypto: { profile: pq-hybrid-v1, require_pq: true }

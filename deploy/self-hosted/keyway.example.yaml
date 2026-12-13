@@ -1,0 +1,10 @@
+# keyway server, all-in-one self-hosted (control plane + console + relay). Draft, nothing runs yet.
+mode: self-hosted
+public_url: https://access.example.com     # or address mode: https://203.0.113.10 with a pinned key
+tls: { acme: true, email_env: KEYWAY_ACME_EMAIL }   # or cert_file / key_file
+relay: { enabled: true, listen: [":443", "udp/:3478"] }
+crypto: { profile: pq-hybrid-v1, require_pq: true }   # decision 0005: classical-only peers refused
+storage: { driver: sqlite, path: /var/lib/keyway/keyway.db }   # postgres for HA
+policy: { git: https://git.example.com/infra/keyway-policy.git, branch: main }
+telemetry: off                              # self-hosted never phones home unless enabled
+updates: notify                             # auto | notify | manual

@@ -1,0 +1,21 @@
+# Build the image from deploy/container/Dockerfile and push it to your registry first.
+image:
+  repository: registry.example/keyway-server
+  tag: "0.1.0-dev"
+  pullPolicy: IfNotPresent
+
+# Run `keyway-server init` once (see templates/NOTES.txt) before the first start; the data volume keeps the keys.
+storage:
+  size: 1Gi
+  storageClassName: ""
+
+service:
+  type: LoadBalancer        # control 7443 and relay 7444 must be reachable by clients and connectors
+  apiPort: 7481             # SSO callback, SCIM, REST, browser access; set api.enabled
+api:
+  enabled: false
+  certSecret: ""            # a Secret with key api.pfx and key password (env KEYWAY_API_CERT_PASSWORD)
+
+resources:
+  requests: { cpu: 100m, memory: 128Mi }
+  limits: { memory: 512Mi }

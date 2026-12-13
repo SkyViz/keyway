@@ -1,0 +1,11 @@
+<Solution>
+  <Project Path="src/Keyway.Core/Keyway.Core.csproj" />
+  <Project Path="src/Keyway.Server/Keyway.Server.csproj" />
+  <Project Path="src/Keyway.Node/Keyway.Node.csproj" />
+  <Project Path="src/Keyway.Crypto.Bc/Keyway.Crypto.Bc.csproj" />
+  <Project Path="src/keyway-server/keyway-server.csproj" />
+  <Project Path="src/keyway-connector/keyway-connector.csproj" />
+  <Project Path="src/keyway-agent/keyway-agent.csproj" />
+  <Project Path="src/keyway/keyway.csproj" />
+  <Project Path="tests/keyway-tests.csproj" />
+</Solution>

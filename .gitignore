@@ -1,0 +1,18 @@
+# Build output
+/bin/
+/dist/
+*.exe
+# Local config and secrets: never commit
+*.env
+!*.example.env
+*.key
+*.pem
+*.p12
+/data/
+node_modules/
+.DS_Store
+artifacts/
+obj/
+.vs/
+*.user
+TestResults/

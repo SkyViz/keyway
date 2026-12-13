@@ -1,0 +1,7 @@
+# Keyway server Helm chart (A21). UNTESTED: no Kubernetes cluster or helm was available where this was written.
+apiVersion: v2
+name: keyway-server
+description: Keyway control plane, relay and console (experimental, unaudited)
+type: application
+version: 0.1.0
+appVersion: "0.1.0-dev"

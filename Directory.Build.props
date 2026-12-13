@@ -1,0 +1,16 @@
+<!-- Shared settings for `dotnet build keyway.slnx` (needs a .NET 10 SDK). tools/build-nosdk.sh builds the same code without an SDK. -->
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>5</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- F54: deterministic output, no machine paths in binaries (reproducibility not yet verified by a second builder) -->
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildThisFileDirectory)=/keyway/</PathMap>
+    <NoWarn>$(NoWarn);CS1685;SYSLIB5006</NoWarn>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)artifacts/bin/$(MSBuildProjectName)/</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)artifacts/obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

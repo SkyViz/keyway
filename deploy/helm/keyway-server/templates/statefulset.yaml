@@ -1,0 +1,70 @@
+# One replica: the server takes an exclusive lock on its data volume (A20). For HA, run a second release with
+# `--standby` on shared ReadWriteMany storage whose file locks work across nodes, or use the active/standby pair
+# documented in docs/STATUS.md.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}
+  labels: { app.kubernetes.io/name: keyway-server, app.kubernetes.io/instance: {{ .Release.Name }} }
+spec:
+  serviceName: {{ .Release.Name }}
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: keyway-server, app.kubernetes.io/instance: {{ .Release.Name }} }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: keyway-server, app.kubernetes.io/instance: {{ .Release.Name }} }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: keyway-server
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - serve
+            - --data
+            - /data
+            {{- if .Values.api.enabled }}
+            - --api
+            - 0.0.0.0:7481
+            - --api-public
+            {{- if .Values.api.certSecret }}
+            - --api-cert
+            - /tls/api.pfx
+            - --api-cert-password-env
+            - KEYWAY_API_CERT_PASSWORD
+            {{- end }}
+            {{- end }}
+          {{- if and .Values.api.enabled .Values.api.certSecret }}
+          env:
+            - name: KEYWAY_API_CERT_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .Values.api.certSecret }}, key: password } }
+          {{- end }}
+          ports:
+            - { name: control, containerPort: 7443 }
+            - { name: relay, containerPort: 7444 }
+            {{- if .Values.api.enabled }}
+            - { name: api, containerPort: 7481 }
+            {{- end }}
+          readinessProbe: { tcpSocket: { port: control }, periodSeconds: 10 }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+            {{- if and .Values.api.enabled .Values.api.certSecret }}
+            - { name: tls, mountPath: /tls, readOnly: true }
+            {{- end }}
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        {{- if and .Values.api.enabled .Values.api.certSecret }}
+        - { name: tls, secret: { secretName: {{ .Values.api.certSecret }}, items: [ { key: api.pfx, path: api.pfx } ] } }
+        {{- end }}
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- if .Values.storage.storageClassName }}
+        storageClassName: {{ .Values.storage.storageClassName }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.storage.size }} } }

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Post-quantum fallback for systems whose OS crypto lacks ML-KEM/ML-DSA (macOS, Linux with OpenSSL < 3.5). -->
+  <PropertyGroup><OutputType>Library</OutputType><AssemblyName>Keyway.Crypto.Bc</AssemblyName></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Keyway.Core/Keyway.Core.csproj" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+  </ItemGroup>
+</Project>

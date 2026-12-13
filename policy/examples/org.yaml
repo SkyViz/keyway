@@ -1,0 +1,54 @@
+# Example organization policy (schema v0, draft). Feature numbers refer to ../../../FEATURES.md.
+org: example
+identity:
+  github: { org: example-org }          # F12
+  oidc:   { issuer: https://login.example.com }
+routing:
+  relays: own-only                      # own-only | own-preferred | any   (deployment mode 3)
+  own_relays: [relay.example.com]
+crypto:
+  profile: pq-hybrid-v1                 # F11, decision 0005 (pq-hybrid-high for ML-KEM-1024)
+  require_pq: true                      # refuse classical-only peers
+  legacy_exceptions: []                 # named, audited exceptions only
+naming:
+  domain: example.com                   # resources: <resource>.<server>.<site>.example.com  (F5)
+sites:
+  home:   { connectors: [home-gw] }
+  office: { connectors: [office-gw-a, office-gw-b] }       # HA pair (F1)
+  aws-ca: { connectors: [aws-gw], relays: [relay-aws.example.com] }
+servers:
+  workstation:   { site: home,   os: windows, tags: [rdp-host] }
+  ubuntu-server: { site: home,   via: workstation, tags: [linux-dev] }
+  office-pc:     { site: office, os: windows, tags: [rdp-host] }
+  build-01:      { site: aws-ca, os: linux,   agent: true, tags: [linux-dev] }
+groups:
+  ws-development: { github_team: ws-development }
+  vm-users:       { github_team: vm-users }
+  admins:         { github_team: admins }
+policies:
+  - name: developers-desktops
+    who: ws-development
+    to: tag:rdp-host
+    as: development                     # per-account listener (F22)
+    protocol: rdp
+    require: { mfa: within-12h, device: registered }        # F15, F17
+    credential: rotate-after-session    # F26, F27
+    record: true                        # F30
+  - name: vm-users-shell
+    who: vm-users
+    to: tag:linux-dev
+    as: per-person                      # F14
+    protocol: ssh
+    sudo: request-with-approval         # F21, F23
+    expire_unused_after: 30d            # F24
+  - name: admins-everything
+    who: admins
+    to: "*"
+    protocol: any
+    require: { mfa: within-1h, device: registered-and-signed }   # F49
+    record: true
+maintenance:
+  default_window: "Sun 01:00-03:00"     # F44: backups and patching never overlap
+  backups: { schedule: "daily 00:30", restore_test: weekly, storage: s3://backups-example }   # F43
+alerts:
+  to: [push, email]                     # F48

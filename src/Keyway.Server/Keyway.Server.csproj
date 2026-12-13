@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Library</OutputType><AssemblyName>Keyway.Server</AssemblyName></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Keyway.Core/Keyway.Core.csproj" />
+  </ItemGroup>
+</Project>

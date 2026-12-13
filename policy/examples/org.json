@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "groups": {
+    "admins": { "users": ["yaj"] },
+    "it": { "users": ["yaj", "sam"] },
+    "staff": { "githubTeam": "dev-workstation/ws-development" },
+    "contractors": { "users": ["casey"] }
+  },
+  "sites": {
+    "home": { "description": "WORKSTATION and its Hyper-V VM (connector on the PC)" },
+    "office": { "description": "Office network behind CGNAT" },
+    "cloud": { "description": "VPS in a data center" }
+  },
+  "resources": {
+    "workstation-rdp": { "site": "home", "address": "127.0.0.1:3391", "protocol": "rdp", "tags": ["windows"], "accounts": ["development"], "mac": "00:15:5d:00:00:01" },
+    "ubuntu-ssh": { "site": "home", "address": "ubuntu-server.mshome.net:22", "protocol": "ssh", "tags": ["linux"] },
+    "office-files": { "site": "office", "address": "10.20.0.10:445", "protocol": "tcp", "tags": ["windows"] },
+    "prod-db": { "site": "cloud", "address": "10.50.0.5:5432", "protocol": "db", "tags": ["prod"] },
+    "prod-ssh": { "site": "cloud", "address": "10.50.0.6:22", "protocol": "ssh", "tags": ["prod", "linux"] }
+  },
+  "rules": [
+    { "name": "it-everything", "who": ["group:it"], "to": ["*"], "require": { "mfaWithinMinutes": 60 }, "record": true },
+    { "name": "staff-workstation", "who": ["group:staff"], "to": ["resource:workstation-rdp"], "as": "development", "expireUnusedDays": 90 },
+    { "name": "staff-linux", "who": ["group:staff"], "to": ["resource:ubuntu-ssh"], "as": "vmjump" },
+    { "name": "prod-just-in-time", "who": ["group:staff"], "to": ["tag:prod"], "jit": { "maxMinutes": 120, "approval": true }, "require": { "mfaWithinMinutes": 15 }, "record": true },
+    { "name": "contractors-office-hours", "who": ["group:contractors"], "to": ["resource:office-files"], "hours": { "days": "Mon-Fri", "from": "13:00", "to": "22:00" }, "require": { "signedDevice": true } }
+  ],
+  "crypto": { "requirePq": true, "profile": "kw-pq-hybrid-v1" },
+  "routing": { "relays": "own-preferred", "ownRelays": ["home-relay"], "preferDirect": true },
+  "maintenance": { "window": "Sun 03:00-05:00", "backupMaxAgeHours": 26 },
+  "alerts": { "webhook": "https://hooks.example.com/keyway", "offlineAfterMinutes": 5 }
+}

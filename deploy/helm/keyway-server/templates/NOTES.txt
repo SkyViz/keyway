@@ -1,0 +1,8 @@
+Keyway server (EXPERIMENTAL, UNAUDITED; this chart is UNTESTED).
+
+First start only: initialise the data volume, then restart the pod:
+  kubectl exec -it {{ .Release.Name }}-0 -- /opt/keyway/keyway-server init --data /data \
+    --listen 0.0.0.0:7443 --relay-listen 0.0.0.0:7444 --console-listen 127.0.0.1:7480 --public-relay PUBLIC-HOST:7444
+Then copy /data/root.key OFF the volume and delete it there (see SECURITY.md).
+
+Console: kubectl port-forward {{ .Release.Name }}-0 7480:7480  ->  http://127.0.0.1:7480/

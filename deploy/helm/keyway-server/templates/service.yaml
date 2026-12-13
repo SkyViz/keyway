@@ -1,0 +1,15 @@
+# The console (7480) is deliberately not exposed: reach it with `kubectl port-forward`.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels: { app.kubernetes.io/name: keyway-server, app.kubernetes.io/instance: {{ .Release.Name }} }
+spec:
+  type: {{ .Values.service.type }}
+  selector: { app.kubernetes.io/name: keyway-server, app.kubernetes.io/instance: {{ .Release.Name }} }
+  ports:
+    - { name: control, port: 7443, targetPort: control }
+    - { name: relay, port: 7444, targetPort: relay }
+    {{- if .Values.api.enabled }}
+    - { name: api, port: {{ .Values.service.apiPort }}, targetPort: api }
+    {{- end }}
