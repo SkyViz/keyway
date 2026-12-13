@@ -20,6 +20,7 @@ namespace Keyway.Node
     public sealed class AgentConfig
     {
         public int HeartbeatSeconds { get; set; }
+        public int StepTimeoutSeconds { get; set; }        // R2: cap for a runbook step without its own timeoutSeconds (default 4 h, at most 24 h)
         public List<AgentCheck> Checks { get; set; }
         public List<string> WatchFiles { get; set; }
         public Dictionary<string, Runbook> Runbooks { get; set; }
@@ -34,6 +35,7 @@ namespace Keyway.Node
             string f = Path.Combine(dir, "agent.json");
             AgentConfig c = File.Exists(f) ? JsonSerializer.Deserialize<AgentConfig>(File.ReadAllText(f), Policy.Json) : new AgentConfig();
             if (c.HeartbeatSeconds <= 0) c.HeartbeatSeconds = 30;
+            if (c.StepTimeoutSeconds <= 0) c.StepTimeoutSeconds = 4 * 3600;
             if (c.Checks == null) c.Checks = new List<AgentCheck>();
             if (c.WatchFiles == null) c.WatchFiles = new List<string>();
             if (c.Runbooks == null) c.Runbooks = new Dictionary<string, Runbook>();
@@ -73,7 +75,7 @@ namespace Keyway.Node
         /// Called once when the control plane says this agent was revoked (the program exits with code 3).
         public Action OnRevoked;
 
-        public Agent(NodeHome h) { this.h = h; Config = AgentConfig.Load(h.Dir); remote = new RemoteHostMonitor(Config.RemoteHosts); }
+        public Agent(NodeHome h) { this.h = h; Config = AgentConfig.Load(h.Dir); DefaultStepSeconds = Math.Min(Config.StepTimeoutSeconds, MaxStepSeconds); remote = new RemoteHostMonitor(Config.RemoteHosts); }
         void L(string m) { Log.Info(m); if (OnLog != null) OnLog(m); }
 
         public void Start() { Thread t = new Thread(Loop); t.IsBackground = true; t.Name = "kw-agent"; t.Start(); }
@@ -89,6 +91,7 @@ namespace Keyway.Node
                     m.OnEvent = OnEvent;
                     m.Call("hello", Report());
                     ctl = m; backoff = 1;
+                    ResendResults(m);
                     L("agent connected to " + h.Server + " as " + h.Cfg["name"]);
                     while (!stop && !m.IsDead)
                     {
@@ -110,6 +113,9 @@ namespace Keyway.Node
         {
             JsonObject p = new JsonObject();
             p["version"] = NodeHome.Version;
+            JsonArray running = new JsonArray();   // R2: runs still in progress or finished but not yet acknowledged
+            lock (runLock) foreach (string id in runningIds.Concat(unacked.Select(x => (string)x["id"])).Distinct().Take(64)) running.Add(id);
+            p["running"] = running;
             JsonObject inv = Inventory();
             p["inventory"] = inv;
             JsonArray checks = new JsonArray();
@@ -214,6 +220,7 @@ namespace Keyway.Node
             if (name != "runbook") return;
             string id = (string)p["id"], rb = (string)p["name"];
             JsonObject res = new JsonObject(); res["id"] = id;
+            lock (runLock) runningIds.Add(id);
             Runbook r;
             if (Ops(rb, res)) { }
             else if (!Config.Runbooks.TryGetValue(rb ?? "", out r))
@@ -228,20 +235,48 @@ namespace Keyway.Node
                 string status = RunProcess(r, out output, out exit);
                 res["status"] = status; res["exit"] = exit; res["output"] = output;
             }
-            try { Mux m = ctl; if (m != null) m.Call("runbook.result", res, 15000); } catch (Exception e) { L("could not report runbook result: " + e.Message); }
+            lock (runLock) { runningIds.Remove(id); unacked.Add(res); }
+            ResendResults(ctl);
         }
 
         /// Every command the agent runs goes through here; tests replace it with a fake runner (C7).
         public delegate string ProcessRunner(Runbook r, out string output, out int exit);
         public static ProcessRunner Runner = RealRun;
 
-        /// The server marks a run "lost" after 3 h without a result, so no single step may run longer than 2.5 h.
-        public const int MaxStepSeconds = 9000;
+        /// R2: a step without its own timeoutSeconds stops after agent.json stepTimeoutSeconds (default 4 h); no step runs
+        /// longer than 24 h. A hung command that the agent keeps reporting as "running" still fails in the end.
+        public static int DefaultStepSeconds = 4 * 3600;
+        public const int MaxStepSeconds = 24 * 3600;
 
         public static string RunProcess(Runbook r, out string output, out int exit)
         {
-            if (r.TimeoutSeconds <= 0 || r.TimeoutSeconds > MaxStepSeconds) r.TimeoutSeconds = MaxStepSeconds;
+            if (r.TimeoutSeconds <= 0) r.TimeoutSeconds = DefaultStepSeconds;
+            if (r.TimeoutSeconds > MaxStepSeconds) r.TimeoutSeconds = MaxStepSeconds;
             return Runner(r, out output, out exit);
+        }
+
+        readonly object runLock = new object();
+        readonly HashSet<string> runningIds = new HashSet<string>();
+        readonly List<JsonObject> unacked = new List<JsonObject>();
+
+        /// R2: a result is kept until the server answers it. "Connection lost" or "no answer" keeps it for the next
+        /// connection (it is sent again right after hello); any other answer, even a refusal, means the server has it.
+        void ResendResults(Mux m)
+        {
+            if (m == null || m.IsDead) return;
+            List<JsonObject> todo;
+            lock (runLock) todo = unacked.ToList();
+            foreach (JsonObject res in todo)
+            {
+                try { m.Call("runbook.result", res, 15000); }
+                catch (UserFacingException e)
+                {
+                    if (e.Message.StartsWith("Connection lost") || e.Message.StartsWith("No answer")) { L("could not report runbook result (will retry): " + e.Message); return; }
+                    L("runbook result " + (string)res["id"] + " refused: " + e.Message);
+                }
+                catch (Exception e) { L("could not report runbook result (will retry): " + e.Message); return; }
+                lock (runLock) unacked.Remove(res);
+            }
         }
 
         static string RealRun(Runbook r, out string output, out int exit)

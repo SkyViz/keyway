@@ -90,12 +90,16 @@ namespace Keyway.Core
                 e.Add("maintenance.window looks like \"sat,sun 02:00-05:00\" (UTC) or \"02:00-05:00\"");
             if (Siem != null)
             {
-                if (Siem.Syslog != null && !Regex.IsMatch(Siem.Syslog, "^(udp|tcp|tls)://[A-Za-z0-9.:\\[\\]-]+:[0-9]{1,5}$")) e.Add("siem.syslog is udp://HOST:PORT, tcp://HOST:PORT or tls://HOST:PORT");
+                if (Siem.Syslog != null && !Regex.IsMatch(Siem.Syslog, "^(udp|tcp|tls|relp|relps)://[A-Za-z0-9.:\\[\\]-]+:[0-9]{1,5}$")) e.Add("siem.syslog is udp://, tcp://, tls://, relp:// or relps://HOST:PORT");
+                if (Siem.MaxLagMinutes < 0 || Siem.MaxLagMinutes > 1440) e.Add("siem.maxLagMinutes must be 0 (default 15) to 1440");
+                if (Siem.MaxMessageBytes != 0 && (Siem.MaxMessageBytes < 1024 || Siem.MaxMessageBytes > 131072)) e.Add("siem.maxMessageBytes must be 0 (default 8192) or 1024 to 131072");
                 if (Siem.Https != null && !(Siem.Https.StartsWith("https://") || Siem.Https.StartsWith("http://127.0.0.1:") || Siem.Https.StartsWith("http://localhost:"))) e.Add("siem.https must be an https:// URL (plain http only to localhost)");
                 if (Siem.TokenEnv != null && !Regex.IsMatch(Siem.TokenEnv, "^[A-Z_][A-Z0-9_]{0,63}$")) e.Add("siem.tokenEnv is the NAME of an environment variable, e.g. KEYWAY_SIEM_TOKEN");
             }
             if (Commands != null && Commands.NeedApproval != null) foreach (string c in Commands.NeedApproval) if (string.IsNullOrWhiteSpace(c) || c.Length > 100) e.Add("commands.needApproval entries are runbook names or prefixes ending in *");
             if (Devices.EphemeralOfflineMinutes < 0 || Devices.EphemeralOfflineMinutes > 10080) e.Add("devices.ephemeralOfflineMinutes must be 0 (default 30) to 10080");
+            if (Alerts != null && (Alerts.RunSilentMinutes < 0 || Alerts.RunSilentMinutes > 1440)) e.Add("alerts.runSilentMinutes must be 0 (default 10) to 1440");
+            if (Alerts != null && (Alerts.RunDeadlineHours < 0 || Alerts.RunDeadlineHours > 72)) e.Add("alerts.runDeadlineHours must be 0 (default 24) to 72");
             if (Identity != null && Identity.Oidc != null) foreach (string x in Identity.Oidc.Validate()) e.Add("identity.oidc: " + x);
             string[] roleCan = { "sessions", "nodes", "runbooks", "approvals", "audit" };
             foreach (KeyValuePair<string, PolicyRole> ro in Roles)
@@ -480,11 +484,21 @@ namespace Keyway.Core
     }
     public sealed class PolicyCommands { public List<string> NeedApproval { get; set; } }
     public sealed class PolicyMaintenance { public string Window { get; set; } public string BackupCommand { get; set; } public int BackupMaxAgeHours { get; set; } }
-    public sealed class PolicyAlerts { public string Webhook { get; set; } public int OfflineAfterMinutes { get; set; } public bool Anomalies { get; set; } }
+    public sealed class PolicyAlerts
+    {
+        public string Webhook { get; set; } public int OfflineAfterMinutes { get; set; } public bool Anomalies { get; set; }
+        public int RunSilentMinutes { get; set; }    // R2: a run whose agent stops listing it as running for this long is lost (default 10)
+        public int RunDeadlineHours { get; set; }    // R2: no run stays "sent" longer than this, even while reported running (default 24, at most 72)
+    }
     /// A18: stream audit entries to a SIEM. syslog: udp://HOST:514, tcp://HOST:601 or tls://HOST:6514 (RFC 5424, octet
     /// counting on streams). https: a URL that takes POSTed JSON arrays (Splunk HEC, Elastic, Loki, a collector); its token
     /// comes from the server's environment variable named by tokenEnv, never from this file.
-    public sealed class PolicySiem { public string Syslog { get; set; } public string Https { get; set; } public string TokenEnv { get; set; } }
+    public sealed class PolicySiem
+    {
+        public string Syslog { get; set; } public string Https { get; set; } public string TokenEnv { get; set; }
+        public int MaxLagMinutes { get; set; }       // R4: alert and audit (siem.lag) when the export trails the audit log this long (default 15)
+        public int MaxMessageBytes { get; set; }     // R4: RELP messages are cut to this size (default 8192, rsyslog imrelp's default limit)
+    }
 
     public sealed class Subject
     {

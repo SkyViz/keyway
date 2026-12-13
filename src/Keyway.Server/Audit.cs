@@ -19,10 +19,15 @@ namespace Keyway.Server
         byte[] prev;
         long seq;
 
+        /// R1: set when the constructor cut off a partial last line (a process killed mid-append, e.g. a self-fenced
+        /// server); the cut bytes are kept next to the log. The server audits it after loading.
+        public string Repaired;
+
         public AuditLog(string path, SigningKey key)
         {
             this.path = path; this.key = key;
             prev = new byte[48];
+            if (File.Exists(path)) RepairTail();
             if (File.Exists(path))
             {
                 foreach (string line in File.ReadLines(path))
@@ -32,6 +37,25 @@ namespace Keyway.Server
                     prev = Bin.FromB64Url((string)o["h"]);
                     seq++;
                 }
+            }
+        }
+
+        void RepairTail()
+        {
+            using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                if (f.Length == 0) return;
+                f.Seek(-1, SeekOrigin.End);
+                if (f.ReadByte() == '\n') return;
+                long end = f.Length, cut = end - 1;
+                while (cut > 0) { f.Seek(cut - 1, SeekOrigin.Begin); if (f.ReadByte() == '\n') break; cut--; }
+                byte[] tail = new byte[end - cut];
+                f.Seek(cut, SeekOrigin.Begin);
+                int got = 0; while (got < tail.Length) { int n = f.Read(tail, got, tail.Length - got); if (n <= 0) break; got += n; }
+                string keep = path + ".partial-" + Clock.Unix();
+                File.WriteAllBytes(keep, tail);
+                f.SetLength(cut);
+                Repaired = "cut a partial last line of " + tail.Length + " bytes (kept in " + Path.GetFileName(keep) + ")";
             }
         }
 

@@ -9,8 +9,8 @@ Keyway uses two licenses (decision [0006](../docs/decisions/0006-panel-2026-12-1
 
 Each source file starts with an `SPDX-License-Identifier` line, which is what counts for that file.
 
-**To do before publishing:** the full license texts aren't here yet, because nothing could be downloaded during the
-unattended build. Add them as `LICENSES/AGPL-3.0-only.txt` (from https://www.gnu.org/licenses/agpl-3.0.txt) and
+**To do before publishing:** the full license texts aren't here yet. Downloading them waits for the owner's OK
+(panel round 6, arbitration C2.1). Add them as `LICENSES/AGPL-3.0-only.txt` (from https://www.gnu.org/licenses/agpl-3.0.txt) and
 `LICENSES/Apache-2.0.txt` (from https://www.apache.org/licenses/LICENSE-2.0.txt). The top-level `LICENSE` is already a short pointer to this folder. Contributions are accepted under the Developer
 Certificate of Origin (`Signed-off-by:`); there is no CLA.
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Fallback build WITHOUT a .NET SDK (Windows only): the C# 5 compiler that ships with Windows against the installed
 # .NET 10 runtime. It leaves out the BouncyCastle provider, so it only runs where the OS has ML-KEM/ML-DSA.
 # Normal builds: tools/build.sh. Usage: tools/build-nosdk.sh [test]

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Keyway build with the .NET 10 SDK (dotnet on PATH, or ~/.dotnet). Output: bin/*.dll, run with `dotnet bin/<name>.dll`.
 # Every project is LangVersion 5 (Directory.Build.props). Packages for each OS: tools/package.sh.
 # Usage: tools/build.sh [test [filter]]          No SDK on a Windows box? tools/build-nosdk.sh

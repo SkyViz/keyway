@@ -20,7 +20,7 @@ unless noted.
 | F9 | Publish a service publicly behind sign-in | relay, control | M6 | B: published on your relay and domain |
 | F10 | App-level tunnels everywhere, VPN mode optional | clients | M2 | |
 | F11 | Quantum-safe everywhere, required (decision 0005) | all | M1 | Same profile in every mode |
-| F12 | Any IdP (GitHub, Google, Entra, Okta, OIDC, SAML), SCIM | control | M1 | S: also local accounts |
+| F12 | Any IdP (GitHub, Google, Entra, Okta, OIDC, SAML), SCIM | control | M1 | S: also local accounts; R5: allowedEmails, sub binding (OPERATIONS.md) |
 | F13 | Push-based deprovisioning, polling backstop, fail-closed | control | M5 | |
 | F14 | Per-person server accounts on every OS | agent | M4 | |
 | F15 | Hardware-bound device keys | clients | M2 | |
@@ -52,7 +52,7 @@ unless noted.
 | F41 | Hypervisor control (Hyper-V, Proxmox, ESXi, cloud) | agent | M4 | |
 | F42 | Wake-on-LAN through any site node | connector, agent | M4 | |
 | F43 | Encrypted, verified backups with restore tests | agent | M4 | Backup storage is yours in every mode |
-| F44 | Patch orchestration with maintenance windows | agent, control | M4 | |
+| F44 | Patch orchestration with maintenance windows | agent, control | M4 | R2: run reporting and deadlines (PROTOCOL.md, Agent runs) |
 | F45 | Config drift detection | agent | M4 | |
 | F46 | Group commands with approval and recording | agent, control | M4 | |
 | F47 | UPS integration | agent | M4 | |
@@ -64,14 +64,14 @@ unless noted.
 | F53 | Anomaly alerts | control | M5 | |
 | F54 | Reproducible, signed releases; audits; bug bounty | all | M6 | |
 | F55 | Central audit log | control | M3 | |
-| F56 | Audit/recording streaming to your storage or SIEM | control, connector | M3 | H/B: "your storage only" option |
+| F56 | Audit/recording streaming to your storage or SIEM | control, connector | M3 | H/B: "your storage only" option; R4: RELP, lag alert |
 | F57 | "Who can reach what" reports | control, console | M3 | |
 | F58 | Compliance evidence, data-region choice | control | M6 | H: region choice |
 | F59 | API, Terraform provider, CLI, webhooks | control, clients | M5 | |
 | F60 | Delegated admin roles per site or group | control, console | M5 | |
 | F61 | Kubernetes operator, Docker sidecar | connector, agent | M6 | |
 | F62 | MCP server for AI agents | control | M6 | |
-| F63 | Self-hostable control plane, single binary, HA option | control, deploy | M1 | |
+| F63 | Self-hostable control plane, single binary, HA option | control, deploy | M1 | R1: self-fencing watchdog, service install --ha |
 | F64 | Offline operation on cached policy | control, clients, connector, agent | M5 | |
 | F65 | Open-source everything, open policy format | all | M1 | |
 | F66 | Free self-hosted; free small hosted tier | deploy, console | M5 | |

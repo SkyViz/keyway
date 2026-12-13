@@ -179,17 +179,29 @@ namespace Keyway.Server
                 string nonce = pend.Nonce;
                 pend.Nonce = null;   // single use, even if the exchange fails
                 JsonObject claims = Oidc.Redeem(Provider(pend.Tenant, s), s, code, pend.Verifier, nonce, Clock.Unix());
-                string user = Oidc.UserFromClaims(claims, s);
+                string admittedBy; bool unverified;
+                string user = Oidc.UserFromClaims(claims, s, out admittedBy, out unverified);
                 Tenant t = St.Tenant(pend.Tenant);
                 // Real-Okta test: e-mail users are named by the part before @, so alice@a.com and alice@b.com would be one user.
                 // The first address to sign in owns the name; another address with the same name is refused.
                 string full = claims[s.UserClaim ?? "email"].ToString().Trim().ToLowerInvariant(), owner = null;
+                // R5 (P1): the name is also bound to the IdP account (issuer + sub) that first signed in with it, so an address
+                // that the IdP later recycles or reassigns to someone else can't take the existing user over.
+                string sub = claims["sub"] == null ? "" : claims["sub"].ToString();
+                if (sub.Length == 0) throw new UserFacingException("The sign-in token has no 'sub' claim.", "The identity provider must send one; ask your admin.");
+                string account = s.Issuer + " " + sub, boundTo = null;
                 lock (St.Sync)
                 {
                     if (t.OidcNames == null) t.OidcNames = new Dictionary<string, string>();
-                    if (!t.OidcNames.TryGetValue(user, out owner) || owner == full) { owner = null; t.OidcNames[user] = full; }
+                    if (t.OidcSubs == null) t.OidcSubs = new Dictionary<string, string>();
+                    if (t.OidcNames.TryGetValue(user, out owner) && owner == full) owner = null;
+                    if (owner == null && t.OidcSubs.TryGetValue(user, out boundTo) && boundTo == account) boundTo = null;
+                    if (owner == null && boundTo == null) { t.OidcNames[user] = full; t.OidcSubs[user] = account; }
                 }
                 if (owner != null) throw new UserFacingException("The Keyway user name '" + user + "' already belongs to " + owner + ", so " + full + " can't sign in with it.", "Two accounts map to the same name. Ask your admin.");
+                if (boundTo != null) throw new UserFacingException("The Keyway user '" + user + "' belongs to a different account at the identity provider (its 'sub' changed), so this sign-in is refused.", "If the account was really replaced, an admin removes the old binding with: keyway-server sso unbind " + user);
+                if (unverified) Audit.Append(pend.Tenant, user, "oidc.unverified", full, "ok", O("hint", "admitted by allowedEmails without email_verified because emailVerifiedOptional is set"));
+                Audit.Append(pend.Tenant, user, "oidc.admit", full, "ok", O("by", admittedBy));
                 if (ScimDeactivated(t, user)) throw new UserFacingException("The account " + user + " is deactivated.", "Ask your admin.");
                 List<string> groups = Oidc.GroupsFromClaims(claims, s);
                 if (s.GroupsClaim != null && claims[s.GroupsClaim] == null)   // found with real Okta: a missing claim gave no groups, silently

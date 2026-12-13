@@ -20,21 +20,50 @@ namespace Keyway.Server
         static readonly Route[] Routes = new Route[]
         {
             new Route("GET", "/api/v1/nodes", "nodes.list", "read", "List devices, connectors and agents"),
-            new Route("POST", "/api/v1/nodes/{id}/revoke", "nodes.revoke", "write", "Revoke a node"),
+            new Route("POST", "/api/v1/nodes/{id}/revoke", "nodes.revoke", "nodes:write", "Revoke a node"),
             new Route("GET", "/api/v1/sessions", "sessions.list", "read", "List live sessions"),
-            new Route("DELETE", "/api/v1/sessions/{sid}", "sessions.kill", "write", "End a live session now"),
+            new Route("DELETE", "/api/v1/sessions/{sid}", "sessions.kill", "sessions:write", "End a live session now"),
             new Route("GET", "/api/v1/audit", "audit.list", "read", "Recent audit entries (?limit=N)"),
             new Route("GET", "/api/v1/audit/verify", "audit.verify", "read", "Verify the audit hash chain and signatures"),
             new Route("GET", "/api/v1/policy", "policy.get", "read", "The policy as JSON text"),
-            new Route("PUT", "/api/v1/policy", "policy.set", "write", "Replace the policy (body: the policy JSON); validated first"),
+            new Route("PUT", "/api/v1/policy", "policy.set", "policy:write", "Replace the policy (body: the policy JSON); validated first"),
             new Route("POST", "/api/v1/policy/check", "policy.check", "read", "Validate a policy without applying it"),
-            new Route("POST", "/api/v1/tokens", "token.create", "write", "Create an enrollment token (body like the CLI options)"),
+            new Route("POST", "/api/v1/tokens", "token.create", "tokens:write", "Create an enrollment token (body like the CLI options)"),
             new Route("GET", "/api/v1/runs", "runbook.list", "read", "Recent runbook runs"),
-            new Route("POST", "/api/v1/runs", "runbook.run", "write", "Run a runbook (body: {name, target})"),
+            new Route("POST", "/api/v1/runs", "runbook.run", "runs:write", "Run a runbook (body: {name, target})"),
             new Route("GET", "/api/v1/approvals", "approvals.list", "read", "Access requests"),
             new Route("GET", "/api/v1/access/explain", "access.explain", "read", "What a user may reach and why (?user=NAME&resource=R)"),
             new Route("GET", "/api/v1/compliance", "compliance.export", "read", "Signed compliance evidence bundle"),
         };
+
+        /// R3: what an API key may do. Every key can read; each write scope covers one area. The legacy scope "write" (keys
+        /// made before R3) covers every write. approvals:write is reserved for approving access requests: no key may hold
+        /// it together with runs:write, so one automation can't request and approve its own run past four-eyes (F46).
+        public static readonly string[] ApiScopes = { "read", "sessions:write", "nodes:write", "policy:write", "tokens:write", "runs:write", "approvals:write", "write" };
+
+        static bool KeyHas(ApiKey k, string scope)
+        {
+            if (string.IsNullOrEmpty(scope)) return false;   // a route without a scope is denied to every key (fail closed)
+            if (scope == "read") return true;
+            string[] have = (k.Scope ?? "").Split(',');
+            return have.Contains("write") || have.Contains(scope);
+        }
+
+        /// Parses "--scope sessions:write,runs:write"; refuses unknown names and unsafe combinations.
+        public static string ParseScopes(string raw, out string warning)
+        {
+            warning = null;
+            List<string> s = (raw ?? "read").Split(new char[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim().ToLowerInvariant()).Distinct().ToList();
+            if (s.Count == 0) s.Add("read");
+            foreach (string x in s)
+                if (!ApiScopes.Contains(x)) throw new UserFacingException("Unknown API key scope '" + x + "'.", "Use one or more of: " + string.Join(", ", ApiScopes) + " (comma-separated).");
+            if (s.Contains("approvals:write") && (s.Contains("runs:write") || s.Contains("write")))
+                throw new UserFacingException("A key can't hold approvals:write together with runs:write (or write).", "Four-eyes: the key that requests a run must not approve it. Make two keys.");
+            if (s.Count > 1) s.Remove("read");   // implied
+            if (s.Contains("write") || s.Contains("policy:write") || s.Contains("tokens:write"))
+                warning = "policy:write and tokens:write (and the legacy write) are as powerful as an admin: they can grant any access. Prefer narrower scopes.";
+            return string.Join(",", s);
+        }
 
         static bool Match(string pattern, string path, Dictionary<string, string> vars)
         {
@@ -77,10 +106,12 @@ namespace Keyway.Server
             Dictionary<string, string> vars = new Dictionary<string, string>();
             Route route = Routes.FirstOrDefault(r => r.Method == req.Method && Match(r.Path, req.Path, vars));
             if (route == null) return HttpResp.Json(Routes.Any(r => Match(r.Path, req.Path, new Dictionary<string, string>())) ? 405 : 404, "{\"error\":\"no such endpoint; see /openapi.json\"}");
-            if (route.Scope == "write" && key.Scope != "write")
+            if (!KeyHas(key, route.Scope))
             {
-                Audit.Append(tenant, "apikey:" + key.Name, "api.call", route.Admin, "denied", O("reason", "read-only key"));
-                return HttpResp.Json(403, "{\"error\":\"this API key is read-only\"}");
+                string need = string.IsNullOrEmpty(route.Scope) ? "(none assigned)" : route.Scope;
+                Audit.Append(tenant, "apikey:" + key.Name, "api.call", route.Admin, "denied", O("reason", "missing scope", "needs", need, "has", key.Scope));
+                JsonObject e403 = new JsonObject(); e403["error"] = "this API key lacks the scope " + need; e403["needs"] = need; e403["has"] = key.Scope;
+                return HttpResp.Json(403, e403.ToJsonString());
             }
             JsonObject p;
             if (route.Admin == "policy.set" || route.Admin == "policy.check") { p = new JsonObject(); p["json"] = Bin.Str(req.Body); }
@@ -111,9 +142,9 @@ namespace Keyway.Server
             result = null;
             if (method == "apikey.create")
             {
-                string name = (S(p, "name") ?? "").Trim(), scope = S(p, "scope") ?? "read";
+                string name = (S(p, "name") ?? "").Trim(), warning;
+                string scope = ParseScopes(S(p, "scope"), out warning);
                 if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^[a-z0-9][a-z0-9._-]{0,62}$")) throw new UserFacingException("Name the key (lower-case letters, digits, . _ -).", "apikey create ci-reader --scope read");
-                if (scope != "read" && scope != "write") throw new UserFacingException("--scope read or write.", "");
                 int days = I(p, "days", 90);
                 if (days < 1 || days > 730) throw new UserFacingException("Keys expire after 1 to 730 days.", "");
                 ApiKey k = new ApiKey();
@@ -123,7 +154,7 @@ namespace Keyway.Server
                 lock (St.Sync) { if (t.ApiKeys == null) t.ApiKeys = new List<ApiKey>(); if (t.ApiKeys.Any(x => x.Name == name && !x.Revoked)) throw new UserFacingException("A key named " + name + " exists.", "Revoke it first: apikey revoke " + name); t.ApiKeys.Add(k); }
                 St.Save();
                 Audit.Append(tenant, actor, "apikey.create", name, "ok", O("scope", scope, "days", days));
-                result = O("key", secret, "name", name, "scope", scope, "expiresAt", k.ExpiresAt, "note", "Shown once; stored only as a hash.");
+                result = O("key", secret, "name", name, "scope", scope, "expiresAt", k.ExpiresAt, "note", "Shown once; stored only as a hash.", "warning", warning);
                 return true;
             }
             if (method == "apikey.revoke")
@@ -154,7 +185,8 @@ namespace Keyway.Server
                 JsonObject item = paths[r.Path] as JsonObject;
                 if (item == null) { item = new JsonObject(); paths[r.Path] = item; }
                 JsonObject op = new JsonObject();
-                op["summary"] = r.Summary + (r.Scope == "write" ? " (write key)" : "");
+                op["summary"] = r.Summary + " (scope: " + r.Scope + ")";
+                op["x-keyway-scope"] = r.Scope;
                 op["operationId"] = r.Admin.Replace(".", "_") + "_" + r.Method.ToLowerInvariant();
                 JsonArray prms = new JsonArray();
                 foreach (string seg in r.Path.Split('/').Where(x => x.StartsWith("{")))

@@ -26,6 +26,7 @@ namespace Keyway.Server
         public string DataRegion;             // F58: declared by the operator at init (--region); shown in compliance exports
         public string Mode = "self-hosted";   // self-hosted | hosted
         public int MonitorSeconds = 10;
+        public int FenceAfterSeconds = 45;    // R1: `serve` kills itself if its serving path stalls this long (0 = off; 15 to 600)
         // B1/B4 API listener (OIDC callback, SCIM, REST). Off unless set. Non-loopback needs ApiPublic; HTTPS with ApiCert (PFX,
         // password in the environment variable named by ApiCertPasswordEnv).
         public string ApiListen;
@@ -132,6 +133,7 @@ namespace Keyway.Server
             St = new Store(P("store.json"));
             Audit = new AuditLog(P("audit.jsonl"), Key);
             Audit.OnAppend = SiemAppend;   // A18
+            if (Audit.Repaired != null) { Log.Warn("audit log: " + Audit.Repaired); Audit.Append("default", "keyway", "audit.repair", null, "ok", O("what", Audit.Repaired)); }   // R1
             foreach (Tenant t in St.D.Tenants) LoadPolicy(t.Id);
         }
 
@@ -198,9 +200,24 @@ namespace Keyway.Server
             {
                 while (!stop && !TryLock()) Thread.Sleep(500);
                 if (stop) return;
+                try
+                {
+                JsonObject old = ReadLease();   // R1: display and audit only
                 Log.Info("standby: the active server stopped; taking over");
                 Start();
+                long age = old == null || old["beatAt"] == null ? -1 : DateTimeOffset.UtcNow.ToUnixTimeSeconds() - (long)old["beatAt"];
+                string from = old == null ? "unknown" : old["host"] + " pid " + old["pid"];
+                Audit.Append("default", "keyway", "ha.takeover", Environment.MachineName, "ok", O("previous", from, "lastBeatSecondsAgo", age));
+                foreach (string tid in AllTenantIds()) Alert(tid, "HA: this server (" + Environment.MachineName + ") took over from " + from + (age >= 0 ? ", whose last heartbeat was " + age + " s ago" : ""), null);
                 if (onActive != null) onActive();
+                }
+                catch (Exception e)
+                {
+                    // P5: a takeover that fails must not leave an unhandled exception (and a crash dump) behind; exit so the
+                    // service manager restarts this node as a standby and the other node can take the lock.
+                    Log.Warn("standby: the takeover failed, exiting: " + e.GetBaseException().Message);
+                    Environment.Exit(1);
+                }
             });
             t.IsBackground = true; t.Name = "kw-standby"; t.Start();
         }
@@ -210,6 +227,7 @@ namespace Keyway.Server
             if (!TryLock()) throw new UserFacingException("Another keyway-server is active on " + Data + ".", "Start this one with --standby to take over when it stops (HA), or stop the other one.");
             Load();
             UpgradeStore();   // C8
+            ResetRunClocks();   // R2: the 10-minute silence clock starts again after a start or takeover
             RecordEligibility(AllTenantIds(), "server start");   // A22: also gives pre-upgrade grants their start time
             foreach (string tid in AllTenantIds()) EnsureSiem(tid);   // A18: resume exports from their cursors
             string host; int port;
@@ -228,6 +246,12 @@ namespace Keyway.Server
             Log.Info("keyway-server " + Version + " (" + Suite.Id + ", EXPERIMENTAL/UNAUDITED) control " + host + ":" + ControlPort +
                      ", relay " + RelayPort + ", console http://127.0.0.1:" + ConsolePort + "/");
             Log.Info("server key " + Key.Public.Fingerprint + ", root " + RootPub.Fingerprint);
+            foreach (string tid in AllTenantIds())   // R5 (P1): say it at every start while the unsafe opt-out is on
+            {
+                Policy tp = PolicyFor(tid);
+                if (tp.Identity != null && tp.Identity.Oidc != null && tp.Identity.Oidc.EmailVerifiedOptional)
+                    Log.Warn("tenant " + tid + ": identity.oidc.emailVerifiedOptional is on, so allowedEmails admits addresses the IdP never verified; unsafe wherever users can edit their own e-mail");
+            }
         }
 
         public string RelayAddress
@@ -246,6 +270,8 @@ namespace Keyway.Server
             {
                 TcpClient c;
                 try { c = ctl.AcceptTcpClient(); } catch (Exception) { if (stop) return; continue; }
+                Interlocked.Increment(ref acceptCount);   // R1 (P2): the loop is alive even when a flood keeps the probe out of the backlog
+                if (IsProbe(c)) continue;   // R1: the watchdog's probe, recognised before the gate
                 AcceptGate.Lease lease = Gate.Admit(c);   // A19: refused before any read or crypto
                 if (lease == null) continue;
                 c.NoDelay = true;
@@ -852,7 +878,9 @@ namespace Keyway.Server
                 case "hello":
                 case "heartbeat":
                     {
-                        if (method == "hello") RunsLost(n, "the agent reconnected without reporting the result");   // P5: never hang a rollout
+                        JsonArray running = p["running"] as JsonArray;   // R2: current agents list their runs; older ones don't
+                        if (running != null) RunsProgress(n, running, method == "hello");
+                        else { n.ReportsRunning = false; if (method == "hello") RunsLost(n, "the agent reconnected without reporting the result"); }   // P5: never hang a rollout
                         n.Version = S(p, "version") ?? n.Version;
                         JsonObject inv = p["inventory"] as JsonObject;
                         if (inv != null) n.Inventory = (JsonObject)inv.DeepClone();
@@ -893,7 +921,19 @@ namespace Keyway.Server
                     {
                         RunbookRun r;
                         lock (St.Sync) r = St.D.Runs.FirstOrDefault(x => x.Id == S(p, "id") && x.NodeId == n.Id);
-                        if (r == null || r.Status != "sent") throw new UserFacingException("Unknown run, or a run that was not sent to this agent.", "");
+                        if (r == null || (r.Status != "sent" && r.Status != "lost")) throw new UserFacingException("Unknown run, or a run that was not sent to this agent.", "");
+                        if (r.Status == "lost")
+                        {
+                            // R2: a result after the run was marked lost (e.g. a network partition) is recorded, not dropped. The
+                            // rollout already stopped when it was lost, so nothing else happens.
+                            string was = r.Output;
+                            r.Late = true; r.ExitCode = I(p, "exit", -1); r.Status = S(p, "status") ?? "done"; r.FinishedAt = Clock.Unix();
+                            r.Output = "[late result; it had been marked lost: " + was + "]\n" + S(p, "output");
+                            if (r.Output.Length > 65536) r.Output = r.Output.Substring(0, 65536);
+                            St.Save();
+                            Audit.Append(n.TenantId, n.Name, "runbook.late", r.Name, r.Status, O("id", r.Id, "exit", r.ExitCode));
+                            return O("ok", true, "late", true);
+                        }
                         r.ExitCode = I(p, "exit", -1); r.Output = S(p, "output"); r.Status = S(p, "status") ?? "done"; r.FinishedAt = Clock.Unix();
                         if (r.Output != null && r.Output.Length > 65536) r.Output = r.Output.Substring(0, 65536);
                         St.Save();
@@ -930,7 +970,8 @@ namespace Keyway.Server
                             "agents", ns.Count(x => x.Kind == "agent" && !x.Revoked), "online", ns.Count(x => Online(x.Id)),
                             "pendingApprovals", pending, "resources", pol.Resources.Count, "rules", pol.Rules.Count, "sites", pol.Sites.Count,
                             "relaySessions", Relay == null ? 0 : Relay.Sessions, "relayBytes", Relay == null ? 0 : Relay.Bytes,
-                            "serverKey", Key.Public.Fingerprint, "rootKey", RootPub.Fingerprint, "uptimeSeconds", (long)(DateTime.UtcNow - started).TotalSeconds);
+                            "serverKey", Key.Public.Fingerprint, "rootKey", RootPub.Fingerprint, "uptimeSeconds", (long)(DateTime.UtcNow - started).TotalSeconds,
+                            "margins", Margins(tenant, pol));
                     }
                 case "token.create":
                     {
@@ -971,6 +1012,22 @@ namespace Keyway.Server
                                         "ephemeral", x.Ephemeral, "guest", x.Guest, "keyExpiresAt", x.KeyExpiresAt, "lockSigned", x.LockSig != null, "via", x.Via, "posture", x.Posture,
                                         "drift", x.FileBaseline != null && x.FileHashes != null && x.FileHashes.Any(kv => !x.FileBaseline.ContainsKey(kv.Key) || x.FileBaseline[kv.Key] != kv.Value)));
                         return a;
+                    }
+                case "sso.unbind":
+                    {
+                        // R5: clears the user's SSO binding (e-mail owner and IdP account) so a replaced IdP account can sign in.
+                        string u = S(p, "user") ?? "";
+                        Tenant tt = St.Tenant(tenant);
+                        bool had = false;
+                        lock (St.Sync)
+                        {
+                            if (tt.OidcNames != null && tt.OidcNames.Remove(u)) had = true;
+                            if (tt.OidcSubs != null && tt.OidcSubs.Remove(u)) had = true;
+                        }
+                        if (!had) throw new UserFacingException("No SSO binding for user '" + u + "'.", "");
+                        St.Save();
+                        Audit.Append(tenant, actor, "sso.unbind", u, "ok", null);
+                        return O("ok", true, "user", u);
                     }
                 case "nodes.revoke":
                 case "nodes.sign":

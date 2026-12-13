@@ -85,7 +85,7 @@ The mapping of every feature to a component and milestone: [docs/FEATURE-TRACEAB
 
 - [Implementation status](docs/STATUS.md) · [Parity with Tailscale / Twingate](docs/PARITY.md) · [Platforms](docs/PLATFORMS.md) · [Protocol KWP/1](docs/PROTOCOL.md) · [Building](docs/BUILDING.md)
 - [Architecture](docs/ARCHITECTURE.md)
-- [Deployment modes](docs/DEPLOYMENT-MODES.md)
+- [Deployment modes](docs/DEPLOYMENT-MODES.md) · [Operations: settings and limits](docs/OPERATIONS.md)
 - [Security model](docs/SECURITY-MODEL.md)
 - [Feature traceability](docs/FEATURE-TRACEABILITY.md) (links every F-number in [`../FEATURES.md`](../FEATURES.md))
 - [Roadmap](docs/ROADMAP.md)

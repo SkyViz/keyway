@@ -181,3 +181,26 @@ C2.2 request.
 Build order: R5, R2, R3, R1, R4, then the local-only parts of R6 and R7.
 - R6: SPDX headers and README text; no download.
 - R7: the workflow file is kept outside `.github/workflows/` so it can't run; `e2e.sh` gets its `|| bad` fixes.
+
+## Final review 6d/6e (after building R1–R5 and the local parts of R6/R7)
+
+| | P1 | P2 | P3 | P4 | P5 |
+|---|---|---|---|---|---|
+| 6d | a | b: a flood could keep the probe out of the backlog | b: F44 overclaimed "never cut off" | b: e2e.sh line 27 had no `\|\| bad`; `$0` broke after `cd` | b: lag clock not reset after progress; bad `fenceAfterSeconds` crashed the standby at takeover |
+| 6e (after fixes) | — | a | b: the same wording in OPERATIONS.md (fixed) | a | a |
+
+**Accepted 4/5** (P1, P2, P4, P5). P3's last point was fixed too.
+
+Fixes made during the review:
+- an accept counter, so the probe passes if the loop took any connection;
+- the F44 and OPERATIONS wording;
+- `SELF` and `|| bad` in e2e.sh;
+- `BehindSince` reset after each advance;
+- `CheckServeConfig()` at process start, and a clean exit if the takeover fails (test O20);
+- a note in the CI file on how the action SHAs were resolved (P1).
+
+Evidence:
+- 161 tests on both crypto providers;
+- tools/e2e.sh 39/39, from the repo root and from `tools/`;
+- 9 packages, checksums OK;
+- a mixed-version run (old server with new agent, new server with old agent): both runs done, none lost.

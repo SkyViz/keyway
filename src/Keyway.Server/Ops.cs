@@ -151,16 +151,19 @@ namespace Keyway.Server
             Audit.Append(n.TenantId, "control", "patch.rollout", r.Batch, "stopped", O("failedOn", n.Name, "notPatched", stopped));
         }
 
-        public const long LostAfterSeconds = 3 * 3600;   // longer than any agent-side timeout (patch presets: 2 x 1 h)
+        public const long LostAfterSeconds = 3 * 3600;   // agents that don't report "running" (before R2): longer than their 2.5 h step cap
+
+        static long RunSilentSeconds(Policy pol) { return (pol.Alerts != null && pol.Alerts.RunSilentMinutes > 0 ? pol.Alerts.RunSilentMinutes : 10) * 60L; }
+        static long RunDeadlineSeconds(Policy pol) { return (pol.Alerts != null && pol.Alerts.RunDeadlineHours > 0 ? pol.Alerts.RunDeadlineHours : 24) * 3600L; }
 
         /// P5: a run that will never report (agent restarted, reconnected, or silent for too long) becomes "lost":
         /// alerted, audited, and a rollout stops instead of hanging.
-        void RunsLost(Node n, string why) { RunsLost(n, why, long.MaxValue); }
+        void RunsLost(Node n, string why) { RunsLost(n, why, delegate (RunbookRun r) { return true; }); }
 
-        void RunsLost(Node n, string why, long sentBefore)
+        void RunsLost(Node n, string why, Func<RunbookRun, bool> which)
         {
             List<RunbookRun> rs;
-            lock (St.Sync) rs = St.D.Runs.Where(x => x.NodeId == n.Id && x.Status == "sent" && x.SentAt < sentBefore).ToList();
+            lock (St.Sync) rs = St.D.Runs.Where(x => x.NodeId == n.Id && x.Status == "sent" && which(x)).ToList();
             foreach (RunbookRun r in rs)
             {
                 r.Status = "lost"; r.Output = why; r.FinishedAt = Clock.Unix();
@@ -170,11 +173,67 @@ namespace Keyway.Server
             if (rs.Count > 0) St.Save();
         }
 
+        /// R2: hello and heartbeat from a current agent list the runs it is still working on (or has finished but not yet
+        /// reported). Only this node's runs count, at most 64. Time is the server's clock when the message arrives.
+        void RunsProgress(Node n, JsonArray running, bool hello)
+        {
+            n.ReportsRunning = true;
+            HashSet<string> ids = new HashSet<string>();
+            foreach (JsonNode x in running)
+            {
+                if (ids.Count >= 64) break;
+                if (x != null && x.GetValueKind() == System.Text.Json.JsonValueKind.String) ids.Add(x.ToString());
+            }
+            long now = Clock.Unix();
+            List<RunbookRun> mine;
+            lock (St.Sync) mine = St.D.Runs.Where(x => x.NodeId == n.Id && ids.Contains(x.Id)).ToList();
+            foreach (RunbookRun r in mine)
+            {
+                if (r.Status == "sent") r.LastProgress = now;
+                else if (r.Status == "lost" && !r.Late)
+                {
+                    r.Late = true;
+                    Audit.Append(n.TenantId, n.Name, "runbook.late", r.Name, "running", O("id", r.Id, "hint", "the agent still runs it after it was marked lost"));
+                }
+            }
+            if (hello) RunsLost(n, "the agent reconnected and is not running it (restarted, or the request never arrived)", delegate (RunbookRun r) { return !ids.Contains(r.Id); });
+        }
+
+        /// R2: after a server start or a standby takeover, nobody heard the agents for a while; give every run a fresh clock.
+        void ResetRunClocks()
+        {
+            long now = Clock.Unix();
+            lock (St.Sync) foreach (RunbookRun r in St.D.Runs.Where(x => x.Status == "sent")) r.LastProgress = now;
+        }
+
+        /// P5 (round 6): how close each new limit is, so operators see near-misses before a fence or a lost rollout.
+        JsonObject Margins(string tenant, Policy pol)
+        {
+            long now = Clock.Unix();
+            List<RunbookRun> sent;
+            lock (St.Sync) sent = St.D.Runs.Where(x => x.TenantId == tenant && x.Status == "sent" && x.SentAt > 0).ToList();
+            JsonObject runs = O("running", sent.Count,
+                "longestSilentSeconds", sent.Count == 0 ? 0 : sent.Max(x => now - Math.Max(x.LastProgress, x.SentAt)), "silentLimitSeconds", RunSilentSeconds(pol),
+                "oldestSentSeconds", sent.Count == 0 ? 0 : sent.Max(x => now - x.SentAt), "deadlineSeconds", RunDeadlineSeconds(pol));
+            return O("watchdog", WatchdogStatus(), "runs", runs, "siem", SiemMargin(tenant, pol));
+        }
+
         void OpsMonitor(Tenant t, Policy pol, long now)
         {
-        List<string> stale;
-        lock (St.Sync) stale = St.D.Runs.Where(x => x.TenantId == t.Id && x.Status == "sent" && x.SentAt > 0 && now - x.SentAt > LostAfterSeconds).Select(x => x.NodeId).Distinct().ToList();
-        foreach (string id in stale) { Node n; lock (St.Sync) n = St.D.Nodes.FirstOrDefault(x => x.Id == id); if (n != null) RunsLost(n, "no result within " + (LostAfterSeconds / 3600) + " h", now - LostAfterSeconds); }
+            SiemMonitor(t.Id, pol);   // R4
+            long silent = RunSilentSeconds(pol), deadline = RunDeadlineSeconds(pol);
+            List<RunbookRun> sent;
+            lock (St.Sync) sent = St.D.Runs.Where(x => x.TenantId == t.Id && x.Status == "sent" && x.SentAt > 0).ToList();
+            foreach (IGrouping<string, RunbookRun> g in sent.GroupBy(x => x.NodeId))
+            {
+                Node n; lock (St.Sync) n = St.D.Nodes.FirstOrDefault(x => x.Id == g.Key);
+                if (n == null) continue;
+                RunsLost(n, "still not finished after " + deadline / 3600 + " h (alerts.runDeadlineHours)", delegate (RunbookRun r) { return now - r.SentAt > deadline; });
+                if (n.ReportsRunning)
+                    RunsLost(n, "the agent stopped reporting it as running for " + silent / 60 + " min (alerts.runSilentMinutes)", delegate (RunbookRun r) { return now - Math.Max(r.LastProgress, r.SentAt) > silent; });
+                else
+                    RunsLost(n, "no result within " + (LostAfterSeconds / 3600) + " h", delegate (RunbookRun r) { return now - r.SentAt > LostAfterSeconds; });
+            }
             List<string> batches;
             lock (St.Sync) batches = St.D.Runs.Where(x => x.TenantId == t.Id && x.Batch != null && x.Batch.StartsWith("p") && x.Status == "queued").Select(x => x.Batch).Distinct().ToList();
             foreach (string b in batches) RolloutStep(t.Id, b);

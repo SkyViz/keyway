@@ -1,4 +1,4 @@
-# Implementation status (2026-12-12, version 0.1.0-dev, cross-platform)
+# Implementation status (2026-12-13, version 0.1.0-dev, cross-platform)
 
 **Experimental and unaudited.** The cryptography uses standard post-quantum algorithms (ML-KEM-1024, ML-DSA) from the
 OS or from BouncyCastle, nothing hand-rolled, but the KWP/1 protocol around them is new and has not been reviewed by
@@ -6,7 +6,7 @@ outside cryptographers. Don't rely on it to protect anything important until it 
 
 Legend: ✅ implemented and covered by a test · ◐ partly implemented (what's missing is listed) · **X** cannot be built
 on WORKSTATION (the blocker is listed in [list X](#list-x-cannot-be-built-here)).
-Feature numbers are from [`../../FEATURES.md`](../../FEATURES.md) Part 4. Tests: `tools/build.sh test` (146 tests)
+Feature numbers are from [`../../FEATURES.md`](../../FEATURES.md) Part 4. Tests: `tools/build.sh test` (161 tests, also run with `KEYWAY_CRYPTO=bc`; `tools/e2e.sh` 39 checks)
 and `tools/e2e.sh` (33 process-level checks, including an HA takeover after a hard kill). Both pass on WORKSTATION
 (Windows 11, .NET 10) with Windows CNG and with BouncyCastle only (`KEYWAY_CRYPTO=bc`, the macOS/BSD path).
 Platforms: [PLATFORMS.md](PLATFORMS.md). Comparison with Tailscale and Twingate: [PARITY.md](PARITY.md).
@@ -37,7 +37,7 @@ Platforms: [PLATFORMS.md](PLATFORMS.md). Comparison with Tailscale and Twingate:
 | F9 | Publish a service publicly | ✅ | `keyway-connector run --publish RES@HOST:PORT` over TLS with your certificate; needs `public: true` on the resource and `--public` for non-loopback binds; exact target allow list; visits audited | DataPlaneE2E.D09 |
 | F10 | App-level tunnels, optional VPN mode | ◐ | `keyway up` (SOCKS5 + HTTP CONNECT + PAC, local auth), split DNS (`keyway dns`: NAME.keyway → 127.77.x.y with its own listener; only `.keyway`, REFUSED for the rest, never forwards), port forwards, stdio proxy. VPN mode: list X | E2E.E22–E24, DataPlaneE2E.D07 |
 | F11 | Quantum-safe everywhere, required | ◐ | Every Keyway control and data channel is KWP/1 (ML-KEM-1024 + ECDH P-384, ML-DSA + ECDSA P-384); data at rest sealed the same way. Classical by necessity (D5 exceptions): OIDC/JWT signatures from IdPs, TLS on the API, `wss://`, publish, browser access and syslog; SSH certificates; DPAPI; TOTP | CryptoTests.* |
-| F12 | Any IdP, SCIM | ◐ | OIDC sign-in (code + PKCE, RS256/ES256 via JWKS, iss/aud/nonce/exp, allowed domains, groups claim), SCIM 2.0 Users/Groups, GitHub team sync. SAML not built. OIDC tested for real with Okta (sign-in, groups, access); SCIM only against a mock | IdentityUnitTests.Oidc*, OidcClientAuthTests, IdentityE2E.I04/I05, Okta test |
+| F12 | Any IdP, SCIM | ◐ | OIDC sign-in (code + PKCE, RS256/ES256 via JWKS, iss/aud/nonce/exp, allowed domains, an exact `allowedEmails` list that needs `email_verified`, groups claim; a user stays bound to the IdP account (issuer + `sub`) that first signed in), SCIM 2.0 Users/Groups, GitHub team sync. SAML not built. OIDC tested for real with Okta (sign-in, groups, access); SCIM only against a mock | IdentityUnitTests.Oidc*, OidcClientAuthTests, OidcAllowedEmailsTests, IdentityE2E.I04/I05, Okta test |
 | F13 | Push deprovisioning, fail-closed | ✅ | Revocation ends sessions within 5 s; SCIM deactivation revokes the user's devices and blocks enrollment; revoked connectors exit with code 3; GitHub memberships fail closed after 7 days | E2E.E16/E20, IdentityE2E.I05, e2e.sh |
 | F14 | Per-person server accounts | ✅ | SSH certificates carry the person's own principal (`account: "{user}"`) | IdentityE2E.I11, E2E.E11 |
 | F15 | Hardware-bound device keys | X | See list X | |
@@ -69,7 +69,7 @@ Platforms: [PLATFORMS.md](PLATFORMS.md). Comparison with Tailscale and Twingate:
 | F41 | Hypervisor control | ◐ | `vm:start\|stop\|status:NAME` for Hyper-V, libvirt, VirtualBox; VMs allow-listed in the agent's own `agent.json`. No console or snapshots; no Proxmox, ESXi or cloud. Real hypervisors untested | OpsE2E.O02 |
 | F42 | Wake-on-LAN through a site node | ✅ | | E2E.E11 |
 | F43 | Verified backups with restore tests | ✅ | `backup`: runs the backup, a restore test, then compares a sample file's SHA-256; failure alerts. Tested for real with tar + zstd on Ubuntu 24.04 (restore verified); restic, borg and Windows backup untested | OpsE2E.O04, VM test |
-| F44 | Patch orchestration | ✅ | `patch rollout`: one host at a time, only inside `maintenance.window`, stops at the first failure; presets apt, dnf, zypper, winget, brew, pkg or your own command; a run with no result becomes `lost` (agent reconnected, or silent for 3 h) and stops the rollout. Real apt tested only as a simulation (`apt-get -s`, no root) on Ubuntu 24.04; no real upgrade, and dnf, zypper, winget, brew, pkg untested | OpsE2E.O06, VM test |
+| F44 | Patch orchestration | ✅ | `patch rollout`: one host at a time, only inside `maintenance.window`, stops at the first failure; presets apt, dnf, zypper, winget, brew, pkg or your own command; agents report their runs in every heartbeat, so a patch is no longer marked lost by a fixed 3 h limit while the agent keeps reporting it; each step still stops at its timeout (default 4 h) and a run at 24 h. A run the agent stops reporting for 10 min, or that passes the 24 h deadline, becomes `lost`, is alerted and stops the rollout; a late result is still recorded. Real apt tested only as a simulation (`apt-get -s`, no root) on Ubuntu 24.04; no real upgrade, and dnf, zypper, winget, brew, pkg untested | OpsE2E.O06/O13/O15/O16, VM test |
 | F45 | Config drift detection | ✅ | | E2E.E12 |
 | F46 | Group commands with approval and recording | ✅ | Four-eyes approval (`commands.needApproval`; the requester can't approve), output captured and audited | E2E.E12, OpsE2E.O03 |
 | F47 | UPS integration | ✅ | NUT network protocol (upsd, TCP 3493) and apcupsd; on battery and low, a local action runs once (decided on the machine, works offline). Real UPSes untested (fake upsd) | OpsE2E.O05 |
@@ -81,16 +81,16 @@ Platforms: [PLATFORMS.md](PLATFORMS.md). Comparison with Tailscale and Twingate:
 | F53 | Anomaly alerts | ✅ | New device, new address prefix, unusual hour, refusal bursts | IdentityE2E.I10/I10b |
 | F54 | Reproducible signed releases, audits, bounty | ◐ | `release keygen/sign/verify` (ML-DSA-65 + ECDSA P-384 release key; `package.sh` signs SHA256SUMS when `KEYWAY_RELEASE_KEY` is set); deterministic build flags. A second builder has not reproduced the bytes yet; audit and bounty: list X | OpsE2E.O11 |
 | F55 | Central audit log | ✅ | Hash chain + ML-DSA signature per entry | E2E.E17 |
-| F56 | Streaming to your storage or SIEM | ✅ | `siem`: RFC 5424 syslog (UDP, TCP, TLS; octet counting) and HTTPS JSON batches (token from an environment variable), reading the signed log from a saved cursor. HTTPS is at-least-once across restarts and outages (each batch waits for a 2xx); TCP/TLS syslog can lose the batch in flight if the collector dies (no application-level ack); UDP syslog is best effort (2 KB datagrams). Tested against local fake receivers | OpsE2E.O08 |
+| F56 | Streaming to your storage or SIEM | ✅ | `siem`: RFC 5424 syslog (UDP, TCP, TLS; octet counting), RELP (`relp://`, `relps://`) and HTTPS JSON batches (token from an environment variable), reading the signed log from a saved cursor. HTTPS and RELP are at-least-once across restarts and outages: a batch waits for a 2xx, and RELP moves the cursor only past messages the collector acknowledged. TCP/TLS syslog can lose the batch in flight if the collector dies (no application-level ack); UDP syslog is best effort (2 KB datagrams). An export that falls behind by `siem.maxLagMinutes` (default 15), or one entry the collector keeps refusing, is alerted and audited. Tested against local fake receivers only; RELP never against a real rsyslog `imrelp` | OpsE2E.O08/O19, RelpTests |
 | F57 | "Who can reach what" reports | ✅ | `report access`, `access explain` | PolicyTests.WhoCanReach, OpsE2E.O09 |
 | F58 | Compliance evidence, data region | ✅ | `compliance export`: policy, people and their access, MFA, devices, API keys, audit-chain check, declared data region (`init --region`), signed by the server key | OpsE2E.O09 |
 | F59 | API, Terraform, CLI, webhooks | ◐ | REST API `/api/v1` with hashed, scoped, expiring API keys and an OpenAPI 3 document; CLI; webhooks; MCP. Terraform provider: list X | OpsE2E.O07 |
 | F60 | Delegated admin roles | ✅ | Roles with abilities, scoped to sites | IdentityE2E.I09 |
 | F61 | Kubernetes operator, Docker sidecar | ◐ | Dockerfile, compose, Helm chart, connector sidecar example, all **untested**. No operator | deploy/container, deploy/helm |
-| F62 | MCP server for AI agents | ✅ | `keyway mcp` (as the user: ls, status; `--allow-connect` adds forwards and JIT requests, all policy-checked by the server) and `keyway-server mcp` (admin, over the REST API with an API key so root.key stays offline; read-only unless `--allow-writes` and a write-scope key) | ClientsE2E.C07, OpsE2E.O10 |
-| F63 | Self-hostable single binary, HA option | ◐ | One process; service units for every OS; `serve --standby` on the same data folder takes over when the active process stops or dies (exclusive lock; clients list both addresses). Tested with two processes on one local disk: it survives a process crash, not the loss of the machine (keys are DPAPI-bound on Windows; elsewhere they would sit on shared storage). A hung but running server keeps the lock, so use an external watchdog | OpsE2E.O12, e2e.sh |
+| F62 | MCP server for AI agents | ✅ | `keyway mcp` (as the user: ls, status; `--allow-connect` adds forwards and JIT requests, all policy-checked by the server) and `keyway-server mcp` (admin, over the REST API with an API key so root.key stays offline; read-only unless `--allow-writes` and a key with `sessions:write`) | ClientsE2E.C07, OpsE2E.O10 |
+| F63 | Self-hostable single binary, HA option | ◐ | One process; service units for every OS; `serve --standby` on the same data folder takes over when the active process stops or dies (exclusive lock; clients list both addresses). Tested with two processes on one local disk: it survives a process crash, not the loss of the machine (keys are DPAPI-bound on Windows; elsewhere they would sit on shared storage). `serve` fences itself: if its serving path stalls (the state lock or the control accept loop) for 45 s, it kills itself without a crash dump, the standby takes over and audits it, and `service install --ha` brings the fenced node back as a standby. A frozen process (SIGSTOP, a paused VM) or a dead host still needs an external watchdog | OpsE2E.O12/O18, e2e.sh |
 | F64 | Offline operation on cached policy | ✅ | `keyway offline` fetches signed offline grants for unconditional rules; when control is down, sessions use them on the direct path | DataPlaneE2E.D08 |
-| F65 | Open source, open policy format | ◐ | SPDX headers everywhere, license split decided (0006), .NET runtime license and notices shipped in packages. Missing: the full AGPL and Apache texts (to be copied verbatim from the official sources), publishing: list X | |
+| F65 | Open source, open policy format | ◐ | SPDX headers everywhere, license split decided (0006), .NET runtime license and notices shipped in packages. Missing: the full AGPL and Apache texts (to be copied verbatim from the official sources; waiting for the owner's OK to download them), the AGPL section 13 source offer to network users in the console and API, publishing: list X | |
 | F66 | Free self-hosted; free hosted tier | ◐ | Self-hosted works; multi-tenant mode exists. Hosted service: list X | |
 
 ## Panel items outside F1–F66
@@ -132,9 +132,10 @@ Each with what blocks it on WORKSTATION. None is promised; each needs a new deci
    use `keyway-connector run --allow ...`, if a compromised control plane is in your threat model.
 5. `root.key` sits in the server data folder after `init`. Move it offline once set up. `keyway-server mcp --use-root-key` brings it back
    online while it runs (it warns on every start); use an API key instead.
-6. The console is plain HTTP on 127.0.0.1. API keys (A17) are admin credentials: give them the read scope where
-   possible and an expiry; they are stored as hashes only. A leaked write-scope key can create enrollment tokens and replace the policy (there are no per-route scopes yet):
-   give write keys a short `--days`, and turn the node-signing lock (F49) on so new devices still need a lock signature. A public API without `--api-cert` is refused unless
+6. The console is plain HTTP on 127.0.0.1. API keys (A17) are admin credentials: every key can read, and each write needs its own scope
+   (`sessions:write`, `nodes:write`, `policy:write`, `tokens:write`, `runs:write`); they are stored as hashes only. `policy:write`,
+   `tokens:write` and the legacy `write` are as strong as an admin (they can grant any access):
+   give such keys a short `--days`, and turn the node-signing lock (F49) on so new devices still need a lock signature. A public API without `--api-cert` is refused unless
    `--api-insecure-http` is given. Failed API and SCIM sign-ins write one audit entry per minute plus a summary.
 7. Key files are DPAPI-protected on Windows and owner-only files elsewhere.
 8. `keyway up --no-local-auth` lets any local user use your access; it warns, is never the default, and autostart
@@ -142,21 +143,24 @@ Each with what blocks it on WORKSTATION. None is promised; each needs a new deci
 9. Browser access (A15) and header injection (F29) run on the server: the server sees that traffic in clear, unlike
    every other path, where only the client and connector do.
 10. HA relies on an exclusive file lock on the shared data folder. Network file systems with unreliable locking
-    could let two servers run at once; use local disks or storage with working locks.
+    could let two servers run at once; use local disks or storage with working locks. Self-fencing (R1) needs the
+    process to run: a frozen process or a dead host is covered only by the standby's lock wait and an external watchdog.
+11. `identity.oidc.emailVerifiedOptional` lets `allowedEmails` admit addresses the IdP never verified. It is unsafe
+    wherever users can edit their own e-mail (the server warns at every start and audits each such sign-in). Binding a
+    user to the IdP's `sub` protects users who have signed in before, not a first sign-in under a listed address.
 
-## Follow-ups from the final review ([round 5](panel/round-5-tally.md))
+## Follow-ups
 
-None of these blocks 0.1.0-dev; each lands with a test.
+Round 6 ([tally](panel/round-6-tally.md)) built the round-5 follow-ups: HA self-fencing (R1), run reporting and
+deadlines (R2), per-route API key scopes (R3), RELP (R4) and `allowedEmails` (R5). Still open:
 
-- **HA:** the active server keeps a heartbeat or lease, and the standby takes over when it goes stale. Today a hung
-  but running server keeps the lock.
-- **Syslog over TCP:** add RELP, for delivery that never drops a batch.
-- **Agent reconnects:** the agent lists its in-progress runs in `hello`, so a short reconnect doesn't mark a running
-  patch as lost and stop the rollout.
-- **Lost-run deadline:** take it from each run's own timeout instead of a fixed 3 h.
-- **API keys:** per-route scopes, so a write key can be limited to, for example, ending sessions.
-- **SSO:** an exact e-mail allow-list (`identity.oidc.allowedEmails`) for personal mail domains; a real test with Google or Entra.
-- **Licenses:** the full AGPL-3.0 and Apache-2.0 texts, copied verbatim, before publishing.
+- **SSO:** a real test with Google or Entra, with the owner's accounts.
+- **RELP:** an interop test against a real rsyslog `imrelp` (CI ubuntu job or the VM) before F56 claims RELP works
+  with real collectors.
+- **Licenses (R6):** the full AGPL-3.0 and Apache-2.0 texts, copied verbatim, waiting for the owner's OK to download
+  them; then the AGPL section 13 source offer in the console and API.
+- **CI (R7):** the workflow is ready in `ci/` and inactive until the owner agrees to the Actions minutes.
+- **HA across machines:** the lock is per data folder; a second machine needs storage with working locks.
 
 ## Real-system test: Ubuntu Server 24.04.5 VM (2026-12-12)
 

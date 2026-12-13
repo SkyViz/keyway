@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Builds Keyway packages for every supported OS into dist/: self-contained (no .NET needed on the target) for
 # Windows, Linux (glibc and musl/Alpine) and macOS on x64 and ARM64, plus one portable package for any other system
 # with a .NET 10 runtime (FreeBSD and others). Writes dist/SHA256SUMS.   Usage: tools/package.sh [RID ...]

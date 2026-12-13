@@ -4,10 +4,15 @@
 // at-least-once across crashes and restarts and nothing is dropped while the SIEM is down (the log is the queue).
 // Export starts with the entries written after siem is first turned on; history is not back-filled.
 // D5 exception: syslog TLS and HTTPS are classical TLS.
+// R4 (panel round 6): relp:// and relps:// (RELP, as rsyslog imrelp speaks it). Each message is acknowledged by the
+// collector; the cursor moves only past the contiguous acknowledged prefix, so a crash, a refusal or a dropped connection
+// resends from the first unacknowledged entry (at-least-once). relps verifies the collector like tls://; no plaintext fallback.
+// Tested against an in-repo fake RELP server; not yet against a real rsyslog imrelp.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -32,6 +37,11 @@ namespace Keyway.Server
         long offset;
         public long Sent, Failures;
         public long Offset { get { return Interlocked.Read(ref offset); } }
+        /// R4: Clock.Unix() when the export first fell behind the audit log (0 = caught up). The server alerts on its age.
+        public long BehindSince;
+        /// R4: a signed audit entry for export trouble (siem.poison); set by the server.
+        public Action<string, JsonObject> OnTrouble;
+        public static int RelpRspTimeoutMs = 30000, RelpConnectTimeoutMs = 10000;   // tests shorten them
         Stream stream; TcpClient tcp; UdpClient udp; string connectedTo;
 
         public SiemForwarder(string auditPath, string tenant, string cursorPath, Func<PolicySiem> settings, Action<string> alert)
@@ -63,7 +73,7 @@ namespace Keyway.Server
         }
 
         /// Reads complete lines after the cursor; returns this tenant's entries (at most BatchMax) and where they end.
-        List<JsonObject> ReadBatch(out long end)
+        List<JsonObject> ReadBatch(out long end, List<long> ends)
         {
             List<JsonObject> batch = new List<JsonObject>();
             end = Offset;
@@ -84,7 +94,7 @@ namespace Keyway.Server
                     try
                     {
                         JsonObject body = (JsonObject)JsonNode.Parse((string)JsonNode.Parse(line)["b"]);
-                        if ((string)body["tenant"] == tenant) batch.Add(body);
+                        if ((string)body["tenant"] == tenant) { batch.Add(body); ends.Add(end); }
                     }
                     catch (Exception) { }   // a damaged line is reported by `audit verify`, not here
                 }
@@ -105,18 +115,29 @@ namespace Keyway.Server
                 {
                     long end;
                     List<JsonObject> batch;
-                    try { batch = ReadBatch(out end); } catch (IOException) { break; }
-                    if (end == Offset) break;   // nothing new
+                    List<long> ends = new List<long>();
+                    try { batch = ReadBatch(out end, ends); } catch (IOException) { break; }
+                    if (end == Offset) { BehindSince = 0; break; }   // nothing new: caught up
+                    if (BehindSince == 0) BehindSince = Clock.Unix();
                     try
                     {
                         if (batch.Count > 0)
                         {
-                            if (s.Syslog != null) SendSyslog(s.Syslog, batch);
-                            if (s.Https != null) SendHttps(s, batch);
-                            Interlocked.Add(ref Sent, batch.Count);
+                            int acked = batch.Count;
+                            string relpErr = null;
+                            if (s.Syslog != null && s.Syslog.StartsWith("relp")) acked = SendRelp(s, batch, out relpErr);
+                            else if (s.Syslog != null) SendSyslog(s.Syslog, batch);
+                            if (s.Https != null && acked > 0) SendHttps(s, acked == batch.Count ? batch : batch.GetRange(0, acked));
+                            Interlocked.Add(ref Sent, acked);
+                            if (relpErr != null)
+                            {
+                                if (acked > 0) { Interlocked.Exchange(ref offset, ends[acked - 1]); SaveCursor(); }   // R4: only the acknowledged prefix
+                                throw new IOException(relpErr);
+                            }
                         }
                         Interlocked.Exchange(ref offset, end);
                         SaveCursor();   // after the SIEM accepted: a crash before this resends (at-least-once)
+                        BehindSince = 0;   // P5: progress resets the lag clock; a busy log that keeps growing is not "behind"
                         backoff = 1;
                     }
                     catch (Exception ex)
@@ -163,6 +184,162 @@ namespace Keyway.Server
             stream.Write(all, 0, all.Length); stream.Flush();
         }
 
+        // ------------------------------------------------------------------ R4: RELP (librelp / rsyslog imrelp)
+        // Frame: TXNR SP COMMAND SP DATALEN [SP DATA] LF. txnr starts at 1 in each session and wraps at 999999999.
+        // The collector answers every command with "TXNR rsp LEN 200 OK" (in order); "0 serverclose 0" ends the session.
+
+        public const int RelpWindow = 32;
+        Stream relp; TcpClient relpTcp; string relpTo; int relpTxnr;
+        long poisonAt = -1; int poisonCount; bool poisonAlerted;
+
+        void RelpConnect(string url)
+        {
+            Uri u = new Uri(url);
+            relpTcp = new TcpClient(); relpTcp.NoDelay = true; relpTcp.SendTimeout = RelpRspTimeoutMs; relpTcp.ReceiveTimeout = RelpRspTimeoutMs;
+            if (!relpTcp.ConnectAsync(u.Host, u.Port).Wait(RelpConnectTimeoutMs)) throw new IOException("timed out connecting to " + u.Host);
+            relp = relpTcp.GetStream();
+            if (u.Scheme == "relps")
+            {
+                // Same as tls://: the system trust store and the host name; no plaintext fallback.
+                SslStream ssl = new SslStream(relp, false);
+                ssl.AuthenticateAsClient(u.Host, null, SslProtocols.Tls12 | SslProtocols.Tls13, true);
+                relp = ssl;
+            }
+            relpTo = url; relpTxnr = 0;
+            int t = RelpSend("open", "relp_version=0\nrelp_software=keyway," + KeywayServer.Version + "\ncommands=syslog");
+            string data;
+            int got = RelpReadRsp(out data);
+            if (got != t) throw new IOException("RELP: the answer to open has txnr " + got + ", expected " + t);
+            if (!data.StartsWith("200")) throw new IOException("RELP: the collector refused open: " + Short(data));
+            bool syslog = false;
+            foreach (string line in data.Split('\n')) if (line.StartsWith("commands=") && line.Substring(9).Split(',').Contains("syslog")) syslog = true;
+            if (!syslog) throw new IOException("RELP: the collector does not offer the syslog command");
+        }
+
+        static string Short(string s) { s = s.Replace('\n', ' '); return s.Length > 120 ? s.Substring(0, 120) : s; }
+
+        int RelpSend(string command, string data)
+        {
+            relpTxnr = relpTxnr >= 999999999 ? 1 : relpTxnr + 1;
+            byte[] d = Encoding.UTF8.GetBytes(data ?? "");
+            byte[] head = Encoding.ASCII.GetBytes(relpTxnr + " " + command + " " + d.Length + (d.Length > 0 ? " " : ""));
+            relp.Write(head, 0, head.Length);
+            if (d.Length > 0) relp.Write(d, 0, d.Length);
+            relp.WriteByte((byte)'\n');
+            return relpTxnr;
+        }
+
+        int ReadByteOrThrow() { int b = relp.ReadByte(); if (b < 0) throw new IOException("RELP: the collector closed the connection"); return b; }
+
+        string ReadToken(int max)
+        {
+            StringBuilder sb = new StringBuilder();
+            while (true)
+            {
+                int b = ReadByteOrThrow();
+                if (b == ' ' || b == '\n') { if (sb.Length == 0) throw new IOException("RELP: empty header field"); return sb.ToString() + (b == '\n' ? "\n" : ""); }
+                if (sb.Length >= max) throw new IOException("RELP: header field too long");
+                sb.Append((char)b);
+            }
+        }
+
+        /// Reads one frame from the collector: returns its txnr and the rsp data. Strict: sizes are limited, anything
+        /// but "rsp" (or "serverclose") is a protocol error, and the caller checks the txnr order.
+        int RelpReadRsp(out string data)
+        {
+            string tx = ReadToken(9), cmd = ReadToken(32);
+            int txnr;
+            if (tx.EndsWith("\n") || !int.TryParse(tx, NumberStyles.None, CultureInfo.InvariantCulture, out txnr)) throw new IOException("RELP: bad txnr");
+            string lenTok = cmd.EndsWith("\n") ? null : ReadToken(9);
+            cmd = cmd.TrimEnd('\n');
+            int len = 0;
+            if (lenTok != null)
+            {
+                bool lf = lenTok.EndsWith("\n");
+                if (!int.TryParse(lenTok.TrimEnd('\n'), NumberStyles.None, CultureInfo.InvariantCulture, out len) || len > 131072) throw new IOException("RELP: bad data length");
+                if (lf && len != 0) throw new IOException("RELP: missing data");
+                byte[] d = new byte[len];
+                int got = 0;
+                while (got < len) { int n = relp.Read(d, got, len - got); if (n <= 0) throw new IOException("RELP: the collector closed the connection"); got += n; }
+                data = Encoding.UTF8.GetString(d);
+                if (!lf && ReadByteOrThrow() != '\n') throw new IOException("RELP: missing frame trailer");
+            }
+            else data = "";
+            if (cmd == "serverclose") throw new IOException("RELP: the collector closed the session (serverclose)");
+            if (cmd != "rsp") throw new IOException("RELP: unexpected command '" + cmd + "' from the collector");
+            return txnr;
+        }
+
+        /// Sends the batch with up to RelpWindow messages in flight. Returns how many messages, from the start of the
+        /// batch, the collector acknowledged with 200; err says why it stopped early.
+        int SendRelp(PolicySiem s, List<JsonObject> batch, out string err)
+        {
+            err = null;
+            int max = s.MaxMessageBytes > 0 ? s.MaxMessageBytes : 8192;
+            int acked = 0;
+            try
+            {
+                if (relp == null || relpTo != s.Syslog) { RelpClose(); RelpConnect(s.Syslog); }
+                Queue<int> inFlight = new Queue<int>();
+                int next = 0;
+                while (acked < batch.Count)
+                {
+                    while (next < batch.Count && inFlight.Count < RelpWindow) { inFlight.Enqueue(RelpSend("syslog", RelpMessage(batch[next], max))); next++; }
+                    relp.Flush();
+                    string data;
+                    int txnr = RelpReadRsp(out data);
+                    if (txnr != inFlight.Peek()) throw new IOException("RELP: answer for txnr " + txnr + " while " + inFlight.Peek() + " was expected");
+                    inFlight.Dequeue();
+                    if (!data.StartsWith("200"))
+                    {
+                        Poisoned(acked, "the collector refused entry " + batch[acked]["seq"] + ": " + Short(data));
+                        throw new IOException("RELP: the collector refused a message: " + Short(data));
+                    }
+                    acked++;
+                    poisonAt = -1; poisonCount = 0; poisonAlerted = false;
+                }
+            }
+            catch (Exception e) { err = e.GetBaseException().Message; RelpClose(); }
+            return acked;
+        }
+
+        /// The bare RFC 5424 message (no octet-count prefix), cut to the collector's limit: details go first.
+        static string RelpMessage(JsonObject e, int max)
+        {
+            string m = Syslog(e);
+            if (Encoding.UTF8.GetByteCount(m) > max) m = Syslog(Trim(e));
+            while (Encoding.UTF8.GetByteCount(m) > max) m = m.Substring(0, m.Length - Math.Max(1, (Encoding.UTF8.GetByteCount(m) - max) / 2));
+            return m;
+        }
+
+        /// P1/P5: the same entry refused again and again would block the export forever: alert and audit it once.
+        void Poisoned(int index, string why)
+        {
+            long at = Offset + index;   // identifies the entry well enough between retries
+            if (at != poisonAt) { poisonAt = at; poisonCount = 0; poisonAlerted = false; }
+            poisonCount++;
+            if (poisonCount >= 3 && !poisonAlerted)
+            {
+                poisonAlerted = true;
+                alert("SIEM export is stuck: " + why + " (refused " + poisonCount + " times; later entries wait behind it)");
+                Action<string, JsonObject> t = OnTrouble;
+                if (t != null) { JsonObject d = new JsonObject(); d["why"] = why; d["times"] = poisonCount; t("siem.poison", d); }
+            }
+        }
+
+        void RelpClose()
+        {
+            Stream st = relp;
+            if (st != null && stop)
+            {
+                // A clean end of session on shutdown: "close", then wait briefly for its rsp.
+                try { relpTcp.ReceiveTimeout = 2000; RelpSend("close", ""); relp.Flush(); string d; RelpReadRsp(out d); } catch (Exception) { }
+            }
+            try { if (st != null) st.Dispose(); } catch (Exception) { }
+            try { if (relpTcp != null) relpTcp.Dispose(); } catch (Exception) { }
+            relp = null; relpTcp = null; relpTo = null;
+        }
+
         static JsonObject Trim(JsonObject e) { JsonObject c = (JsonObject)e.DeepClone(); c.Remove("details"); c["truncated"] = true; return c; }
 
         void SendHttps(PolicySiem s, List<JsonObject> batch)
@@ -189,7 +366,7 @@ namespace Keyway.Server
             stream = null; tcp = null; udp = null; connectedTo = null;
         }
 
-        public void Dispose() { stop = true; Wake(); Close(); http.Dispose(); }
+        public void Dispose() { stop = true; Wake(); RelpClose(); Close(); http.Dispose(); }
     }
 
     public sealed partial class KeywayServer
@@ -211,6 +388,7 @@ namespace Keyway.Server
                     f = new SiemForwarder(P("audit.jsonl"), tenant, P("siem-" + tenant + ".cursor"),
                         delegate { Policy p = PolicyFor(tenant); return p == null ? null : p.Siem; },
                         delegate (string m) { ThreadPool.QueueUserWorkItem(delegate { Alert(tenant, m, null); }); });
+                    f.OnTrouble = delegate (string action, JsonObject d) { Audit.Append(tenant, "keyway", action, null, "failed", d); };   // R4 (P1)
                     siem[tenant] = f;
                 }
             }
@@ -223,7 +401,40 @@ namespace Keyway.Server
             if (f != null) f.Wake();
         }
 
-        public SiemForwarder SiemFor(string tenant) { lock (siem) { SiemForwarder f; return siem.TryGetValue(tenant, out f) ? f : null; } }
+        readonly HashSet<string> siemLagAlerted = new HashSet<string>();
+
+        /// R4 (P5): an unreachable, timing-out or endlessly reconnecting collector shows up as a growing lag. Alert and
+        /// audit (siem.lag) once when it passes siem.maxLagMinutes (default 15), and say when it has caught up again.
+        void SiemMonitor(string tenant, Policy pol)
+        {
+            SiemForwarder f = SiemFor(tenant);
+            if (f == null || pol.Siem == null) return;
+            long behind = f.BehindSince, max = (pol.Siem.MaxLagMinutes > 0 ? pol.Siem.MaxLagMinutes : 15) * 60L;
+            bool late = behind > 0 && Clock.Unix() - behind > max;
+            bool was; lock (siemLagAlerted) was = siemLagAlerted.Contains(tenant);
+            if (late && !was)
+            {
+                lock (siemLagAlerted) siemLagAlerted.Add(tenant);
+                Audit.Append(tenant, "keyway", "siem.lag", pol.Siem.Syslog ?? pol.Siem.Https, "failed", O("behindSeconds", Clock.Unix() - behind, "maxLagMinutes", max / 60, "failures", f.Failures));
+                Alert(tenant, "SIEM export is " + (Clock.Unix() - behind) / 60 + " min behind the audit log (siem.maxLagMinutes " + max / 60 + "); check the collector", null);
+            }
+            else if (!late && was && behind == 0)
+            {
+                lock (siemLagAlerted) siemLagAlerted.Remove(tenant);
+                Alert(tenant, "SIEM export caught up with the audit log", null);
+            }
+        }
+
+        JsonObject SiemMargin(string tenant, Policy pol)
+        {
+            SiemForwarder f = SiemFor(tenant);
+            if (f == null || pol.Siem == null) return null;
+            long behind = f.BehindSince;
+            return O("behindSeconds", behind == 0 ? 0 : Clock.Unix() - behind, "maxLagMinutes", pol.Siem.MaxLagMinutes > 0 ? pol.Siem.MaxLagMinutes : 15, "sent", f.Sent, "failures", f.Failures);
+        }
+
+        public SiemForwarder SiemFor(string tenant)
+ { lock (siem) { SiemForwarder f; return siem.TryGetValue(tenant, out f) ? f : null; } }
 
         void StopSiem() { lock (siem) { foreach (SiemForwarder f in siem.Values) f.Dispose(); siem.Clear(); } }
     }

@@ -36,7 +36,7 @@ traversal / peer-to-peer over UDP, no mobile apps. Those are in list X with thei
 | Offline operation when control is down | — | — | signed offline grants | ✅ F64 |
 | Connectivity diagnostics | `ping`, `netcheck` | ✓ | `keyway ping`, `keyway netcheck` | ✅ F25 |
 | **Identity and policy** | | | | |
-| SSO with Google / Microsoft / Okta / OIDC | ✓ | ✓ | OIDC + SCIM; SAML not built; OIDC tested for real with Okta, SCIM only against a mock | ◐ F12 |
+| SSO with Google / Microsoft / Okta / OIDC | ✓ | ✓ | OIDC + SCIM, allowed domains or exact addresses; SAML not built; OIDC tested for real with Okta, SCIM only against a mock | ◐ F12 |
 | SCIM provisioning | ✓ | ✓ | SCIM 2.0 Users/Groups; deactivation revokes devices | ◐ F12, ✅ F13 |
 | Policy as code | ✓ HuJSON | ✓ Terraform | strict JSON; CLI and REST | ◐ F19 (no visual editor or Git sync) |
 | Device posture | ✓ | ✓ | OS version, disk encryption, firewall, screen lock; fails closed | ✅ F16 |
@@ -54,16 +54,16 @@ traversal / peer-to-peer over UDP, no mobile apps. Those are in list X with thei
 | Browser access without a client | — | ✓ (clientless) | web resources through the server after SSO, header injection | ◐ F32, F29 (RDP/SSH in browser X) |
 | File sending | ✓ Taildrop | — | `keyway send` / `receive` | ◐ F33 (no clipboard policy) |
 | Audit log | ✓ | ✓ | hash-chained, ML-DSA-signed | ✅ F55 |
-| Log streaming to SIEM | ✓ | ✓ | HTTPS (at-least-once) and syslog over UDP (best effort), TCP or TLS | ✅ F56 |
+| Log streaming to SIEM | ✓ | ✓ | HTTPS and RELP (at-least-once; RELP tested only against a fake collector) and syslog over UDP (best effort), TCP or TLS | ✅ F56 |
 | Anomaly alerts | — | ✓ (some) | new device, new prefix, odd hour, refusal bursts | ✅ F53 |
 | Compliance evidence | ✓ (enterprise) | ✓ | signed evidence bundle | ✅ F58 |
 | **Platforms and operations** | | | | |
 | Windows, macOS, Linux, BSD | ✓ | ✓ (no BSD) | CLI + local web UI on all; tested on Windows | ◐ F34 |
 | iOS / Android apps | ✓ | ✓ | — | **X** (F34, F37) |
-| REST API | ✓ | ✓ GraphQL | `/api/v1` + OpenAPI, scoped API keys | ◐ F59 (no Terraform: X) |
+| REST API | ✓ | ✓ GraphQL | `/api/v1` + OpenAPI, API keys with per-route scopes | ◐ F59 (no Terraform: X) |
 | MCP server for AI agents | ✓ (community) | — | `keyway mcp`, `keyway-server mcp` | ✅ F62 |
 | Kubernetes | ✓ operator | ✓ operator | Dockerfile, Helm, sidecar (untested) | ◐ F61 (no operator) |
-| Self-hosted control plane, HA | Headscale (third party) | — | `keyway-server`; standby on the same host survives a process crash, not a machine loss | ◐ F63 |
+| Self-hosted control plane, HA | Headscale (third party) | — | `keyway-server`; standby on the same host survives a process crash or a stalled server (self-fencing), not a machine loss | ◐ F63 |
 | Open source | clients yes, control plane no | no | everything (AGPL server, Apache clients) | ◐ F65 (not published) |
 | Fleet operations (VMs, backups, patching, UPS) | — | — | agent runbooks with approvals and rollouts; real systems untested | ✅ F43, F44, F46, F47; ◐ F41 |
 | **Security** | | | | |

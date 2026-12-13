@@ -21,6 +21,7 @@ namespace Keyway.Server
         public string RecordingPublic;   // b64url SealKey public blob; the private half is in tenants/<id>/recording.key
         public Dictionary<string, List<string>> IdpGroups;   // A7 user -> groups from the last SSO sign-in
         public Dictionary<string, string> OidcNames;         // SSO user name -> the full e-mail (or username claim) that owns it
+        public Dictionary<string, string> OidcSubs;          // R5 SSO user name -> "issuer sub" of the IdP account that first signed in with it
         public string ScimTokenHash;                         // A8
         public List<ApiKey> ApiKeys;                         // A17
         public Dictionary<string, string> Secrets;           // F29: name -> sealed value (server at-rest key, context secret/TENANT/NAME)
@@ -34,6 +35,7 @@ namespace Keyway.Server
     {
         public string Id, TenantId, Kind, Name, User, Site, PublicKey, Fingerprint, Version, DirectAddr;
         public bool Signed, Revoked;
+        public bool ReportsRunning;        // R2: the agent sends "running" in hello and heartbeat, so silence means lost after minutes, not hours
         public long CreatedAt, LastSeen, MfaAt, MfaCounter;
         public JsonObject Inventory;
         public JsonArray Checks;
@@ -78,6 +80,8 @@ namespace Keyway.Server
         public string Id, TenantId, NodeId, Name, RequestedBy, Status, Output;
         public string Batch, ApprovedBy;   // F46 approval and F44 rollouts (optional, B4)
         public long SentAt;                // when it went to the agent; runs still "sent" long after become "lost"
+        public long LastProgress;          // R2: the server's clock when the agent last listed this run as running (reset at server start)
+        public bool Late;                  // R2: the agent reported it after it was marked lost
         public int ExitCode;
         public long RequestedAt, FinishedAt;
     }

@@ -24,7 +24,7 @@ Set up and run
         [--ws 127.0.0.1:7445 [--ws-public] [--ws-cert FILE.pfx]]   WebSocket front door: clients use ws(s)://HOST/control, relays ws(s)://HOST/relay
         --public-relay may list several addresses, e.g. relay.example.com:7444,wss://kw.example.com/relay
   --machine                       use the system folder (C:\ProgramData\Keyway\server, /var/lib/keyway/server, ...) for a service
-  service install|uninstall|status|print [--machine] [--init X]   start at boot (systemd, OpenRC, launchd, rc.d, Windows SCM)
+  service install|uninstall|status|print [--machine] [--init X] [--ha [--listen H:P ...]]   start at boot (systemd, OpenRC, launchd, rc.d, Windows SCM); --ha: every HA node runs serve --standby
   relay --name NAME --listen HOST:PORT --control-key KWPK|@FILE      run a relay on your own network (BYO routing)
 
 Admin (uses DATA/root.key; the server must be running)        common options: [--data DIR] [--tenant ID]
@@ -49,13 +49,15 @@ Admin (uses DATA/root.key; the server must be running)        common options: [-
   access explain --user NAME [--resource R]   what a user may reach and why (no device assumed)
   compliance export --out FILE.json   signed evidence bundle: policy, people and access, devices, audit check, region
   mcp --api URL --api-key-env VAR [--allow-writes]   MCP server on stdio for AI agents, using a REST API key
-                                 (read-only unless --allow-writes and a write-scope key; --use-root-key instead needs root.key online)
+                                 (read-only unless --allow-writes and a sessions:write key; --use-root-key instead needs root.key online)
   release keygen --out FILE | release sign --key FILE FILE... | release verify FILE --pub KWPK
   secrets set NAME [--from-env VAR] (else reads one line from stdin) | secrets delete NAME | secrets list
                                  sealed values for injectHeaders (F29); values are never shown or logged
-  apikey create NAME [--scope read|write] [--days 90] | apikey revoke NAME | apikey list   REST API keys (/api/v1, /openapi.json)
+  apikey create NAME [--scope read|sessions:write,nodes:write,policy:write,tokens:write,runs:write,approvals:write] [--days 90]
+                 | apikey revoke NAME | apikey list   REST API keys (/api/v1, /openapi.json); every key can read
   patch rollout [--target ...]   patch agents one at a time inside maintenance.window; stops at the first failure
   drift accept NODE-ID
+  sso unbind USER                        forget the SSO account bound to USER (after the IdP account was replaced)
   relays list | relays add NAME HOST:PORT
   sync github
   admins set USER[,USER...]
@@ -87,7 +89,10 @@ Offline tools
                 case "init": NodeCli.PrepareMachineHome(a, data); return Init(a, data);
                 case "serve": return Serve(a, data);
                 case "service":
-                    return NodeCli.ServiceCmd("keyway-server", "Keyway control plane, relay and console", a, data, "serve", true, "data");
+                    // R1: HA nodes always start as standby: whichever takes the lock first is active, and a fenced or crashed
+                    // node that the service manager restarts rejoins as standby instead of failing with "another server is active".
+                    return NodeCli.ServiceCmd("keyway-server", "Keyway control plane, relay and console", a, data,
+                        a.Has("ha") ? "serve --standby" + NodeCli.PassThrough(a, "listen", "relay-listen", "console-listen") : "serve", true, "data");
                 case "relay": return RelayCmd(a);
                 case "breakglass": return Breakglass(a, data);
                 case "recording": return Recording(a, data);
@@ -198,9 +203,10 @@ Offline tools
             if (a.Has("console-listen")) c.ConsoleListen = a.Get("console-listen");
             if (a.Has("ws-cert")) { c.WsCert = a.Get("ws-cert"); c.WsCertPasswordEnv = a.Get("ws-cert-password-env"); }
         };
+        s.CheckServeConfig();   // P5: a bad server.json fails now, not at the takeover
         if (a.Has("standby"))
-            return NodeCli.RunLoop("keyway-server", a, delegate { s.StartStandby(delegate { Console.WriteLine("Standby took over: now ACTIVE."); }); Console.WriteLine("Standby: waiting for the active server on this data folder to stop. Ctrl+C to stop."); }, s.Dispose);
-        return NodeCli.RunLoop("keyway-server", a, delegate { s.Start(); Console.WriteLine("Running. Ctrl+C to stop."); }, s.Dispose);
+            return NodeCli.RunLoop("keyway-server", a, delegate { s.StartStandby(delegate { s.StartWatchdog(); Console.WriteLine("Standby took over: now ACTIVE."); }); Console.WriteLine("Standby: waiting for the active server on this data folder to stop. Ctrl+C to stop."); }, s.Dispose);
+        return NodeCli.RunLoop("keyway-server", a, delegate { s.Start(); s.StartWatchdog(); Console.WriteLine("Running. Ctrl+C to stop."); }, s.Dispose);
     }
 
     static int RelayCmd(Args a)
@@ -424,6 +430,7 @@ Offline tools
                 method = "patch.rollout"; p["target"] = a.Get("target", "*");
                 break;
             case "drift": method = "drift.accept"; p["id"] = a[2]; break;
+            case "sso": method = "sso.unbind"; p["user"] = a[2]; break;
             case "relays":
                 if (sub == "add") { method = "relays.add"; p["name"] = a[2]; p["address"] = a[3]; }
                 else method = "relays.list";

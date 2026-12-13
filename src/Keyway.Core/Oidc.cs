@@ -22,6 +22,8 @@ namespace Keyway.Core
         public string RedirectUri { get; set; }       // where the IdP sends the browser back: https://keyway.example.com/oidc/callback
         public string UserClaim { get; set; }         // "email" (default) or "preferred_username"
         public List<string> AllowedDomains { get; set; }   // for email: only these domains may sign in
+        public List<string> AllowedEmails { get; set; }    // R5: for email: these exact addresses may sign in (lower case); needs email_verified = true
+        public bool EmailVerifiedOptional { get; set; }     // R5: UNSAFE where users can edit their own e-mail: admit allowedEmails without email_verified
         public string GroupsClaim { get; set; }       // optional: claim with group names, e.g. "groups"
         public int SessionDays { get; set; }          // device key lifetime for SSO devices (0 = devices.keyExpiryDays)
         public string TokenAuth { get; set; }         // how the server sends the client secret: "basic" (HTTP Basic, the default every IdP supports) or "post"
@@ -35,7 +37,11 @@ namespace Keyway.Core
             if (string.IsNullOrEmpty(RedirectUri) || !Uri.TryCreate(RedirectUri, UriKind.Absolute, out u) || (u.Scheme != "https" && !u.IsLoopback) || !u.AbsolutePath.EndsWith("/oidc/callback"))
                 e.Add("redirectUri must be https://<your server>/oidc/callback (http only for localhost)");
             if (UserClaim != null && UserClaim != "email" && UserClaim != "preferred_username") e.Add("userClaim must be email or preferred_username");
-            if ((UserClaim ?? "email") == "email" && (AllowedDomains == null || AllowedDomains.Count == 0)) e.Add("allowedDomains is required when users sign in by email");
+            if ((UserClaim ?? "email") == "email" && (AllowedDomains == null || AllowedDomains.Count == 0) && (AllowedEmails == null || AllowedEmails.Count == 0)) e.Add("allowedDomains or allowedEmails is required when users sign in by email");
+            if (AllowedEmails != null) foreach (string m in AllowedEmails)
+                    if (m == null || m != m.Trim().ToLowerInvariant() || !Regex.IsMatch(m, "^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$")) e.Add("allowedEmails: '" + m + "' must be a lower-case e-mail address");
+            if (AllowedDomains != null) foreach (string d in AllowedDomains)
+                    if (d == null || d.Trim().Length == 0 || d.Contains("@")) e.Add("allowedDomains: '" + d + "' must be a domain such as example.com");
             if (ClientSecretEnv != null && !Regex.IsMatch(ClientSecretEnv, "^[A-Z_][A-Z0-9_]{0,63}$")) e.Add("clientSecretEnv must be an environment variable name");
             if (SessionDays < 0 || SessionDays > 365) e.Add("sessionDays must be 0 to 365");
             if (TokenAuth != null && TokenAuth != "basic" && TokenAuth != "post") e.Add("tokenAuth must be basic or post");
@@ -199,18 +205,39 @@ namespace Keyway.Core
         /// Maps verified claims to a Keyway user name, or throws a plain refusal.
         public static string UserFromClaims(JsonObject c, OidcSettings s)
         {
+            string by; bool unverified;
+            return UserFromClaims(c, s, out by, out unverified);
+        }
+
+        /// R5: admittedBy is "allowedDomains", "allowedEmails" or "username"; unverified is true when allowedEmails admitted an
+        /// address without email_verified = true because emailVerifiedOptional is set (the caller audits that).
+        public static string UserFromClaims(JsonObject c, OidcSettings s, out string admittedBy, out bool unverified)
+        {
+            admittedBy = "username"; unverified = false;
             string claim = s.UserClaim ?? "email";
-            string v = c[claim] == null ? null : c[claim].ToString();
+            string v = c[claim] == null ? null : c[claim].ToString().Trim();
             if (string.IsNullOrEmpty(v)) throw new UserFacingException("Your sign-in did not include '" + claim + "'.", "Ask your admin to release that claim to Keyway.");
             string user;
             if (claim == "email")
             {
-                if (c["email_verified"] != null && c["email_verified"].ToString() == "false") throw new UserFacingException("Your e-mail address is not verified at the identity provider.", "Verify it there, then sign in again.");
+                JsonNode ev = c["email_verified"];
+                if (ev != null && ev.ToString().ToLowerInvariant() == "false") throw new UserFacingException("Your e-mail address is not verified at the identity provider.", "Verify it there, then sign in again.");
+                bool verified = ev != null && ev.ToString().ToLowerInvariant() == "true";   // a JSON true, or the string "true" some IdPs send
                 int at = v.LastIndexOf('@');
                 if (at <= 0) throw new UserFacingException("'" + v + "' is not an e-mail address.", "");
-                string domain = v.Substring(at + 1).ToLowerInvariant();
-                if (s.AllowedDomains == null || !s.AllowedDomains.Any(d => string.Equals(d, domain, StringComparison.OrdinalIgnoreCase)))
-                    throw new UserFacingException("Accounts from " + domain + " can't sign in to this organization.", "Use your work account.");
+                string domain = v.Substring(at + 1).ToLowerInvariant(), full = v.ToLowerInvariant();
+                if (s.AllowedDomains != null && s.AllowedDomains.Any(d => string.Equals((d ?? "").Trim(), domain, StringComparison.OrdinalIgnoreCase)))
+                    admittedBy = "allowedDomains";
+                else if (s.AllowedEmails != null && s.AllowedEmails.Any(m => string.Equals((m ?? "").Trim(), full, StringComparison.OrdinalIgnoreCase)))
+                {
+                    // R5: an exact address is only as good as the IdP's proof that the user owns it; a missing claim is unverified.
+                    if (!verified && !s.EmailVerifiedOptional)
+                        throw new UserFacingException("The identity provider did not mark your e-mail address as verified (email_verified), so the allow-list can't admit it.", "Verify the address at the identity provider, or ask your admin.");
+                    admittedBy = "allowedEmails"; unverified = !verified;
+                }
+                else if (s.AllowedEmails != null && s.AllowedEmails.Count > 0)
+                    throw new UserFacingException(full + " isn't allowed to sign in to this organization.", "Use your work account, or ask your admin to add you.");
+                else throw new UserFacingException("Accounts from " + domain + " can't sign in to this organization.", "Use your work account.");
                 user = v.Substring(0, at).ToLowerInvariant();
             }
             else user = v.ToLowerInvariant();

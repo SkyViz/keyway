@@ -31,7 +31,7 @@ namespace Keyway.Core
         }
 
         /// Options that never take a value, so `--machine enroll` keeps "enroll" as the command.
-        public static readonly System.Collections.Generic.HashSet<string> Switches = new System.Collections.Generic.HashSet<string> { "machine", "service", "verbose", "https", "offline", "no-local-auth", "ws-public", "standby", "allow-writes", "allow-connect", "api-insecure-http", "use-root-key", "ephemeral", "reusable", "allow-user-tags", "api-public", "sso", "guest", "dns", "exit", "accept", "public", "json", "yes", "no-browser" };
+        public static readonly System.Collections.Generic.HashSet<string> Switches = new System.Collections.Generic.HashSet<string> { "machine", "service", "verbose", "https", "offline", "no-local-auth", "ws-public", "standby", "allow-writes", "allow-connect", "api-insecure-http", "use-root-key", "ephemeral", "reusable", "allow-user-tags", "api-public", "sso", "guest", "dns", "exit", "accept", "public", "json", "yes", "no-browser", "ha" };
 
         public string this[int i] { get { return i < Pos.Count ? Pos[i] : null; } }
         public string Get(string k, string def) { string v; return flags.TryGetValue(k, out v) ? v : def; }

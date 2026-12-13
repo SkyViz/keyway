@@ -44,7 +44,7 @@ namespace Keyway.Server
                 {
                     string err = text;
                     try { err = (string)JsonNode.Parse(text)["error"] ?? text; } catch (Exception) { }
-                    throw new UserFacingException("The Keyway API answered " + (int)r.StatusCode + ": " + err, (int)r.StatusCode == 403 ? "This needs a write-scope API key." : "");
+                    throw new UserFacingException("The Keyway API answered " + (int)r.StatusCode + ": " + err, (int)r.StatusCode == 403 ? "The API key lacks the scope named above (ending sessions needs sessions:write)." : "");
                 }
                 return JsonNode.Parse(text);
             };

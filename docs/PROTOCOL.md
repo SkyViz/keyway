@@ -102,6 +102,25 @@ and responder IDs even.
   while it was away, client device revoked, or past `maxUntil`).
 - A revoked connector or agent exits with code 3 and writes `REVOKED` in its folder; later starts exit at once.
 
+## Agent runs (F41–F47; R2, round 6)
+
+- The control plane sends a run as the event `runbook {id, name}`. The agent answers with
+  `runbook.result {id, status, exit, output}` when it ends; statuses are `done`, `failed`, `timeout`, `refused`
+  and `error`.
+- `hello` and `heartbeat` carry `running: [id, ...]`: the runs the agent is still working on, plus finished ones
+  whose result the server hasn't acknowledged yet. At most 64 ids are listed. The server counts only ids of its own
+  `sent` runs for that agent, and times them by its own clock when the message arrives.
+- After a `hello` with `running`, a `sent` run that the agent doesn't list is `lost`: the agent restarted, or never
+  got the request. An agent that lists a run but then stops reporting it for `alerts.runSilentMinutes` (default 10)
+  loses it too. No run stays `sent` longer than `alerts.runDeadlineHours` (default 24). At a server start or a
+  standby takeover, every run's silence clock starts again.
+- Agents from before R2 send no `running` field. For them the old rules stay: a new `hello` without the result means
+  `lost`, and so do 3 h without a result. An old server ignores the field, so mixed versions work both ways.
+- The agent keeps a result until the server answers it, and sends it again after it reconnects. A result for a run
+  already marked `lost` is recorded, marked late and audited (`runbook.late`); it doesn't restart a stopped rollout.
+- Each step stops at the runbook's `timeoutSeconds`, or else at agent.json `stepTimeoutSeconds` (default 4 h). No
+  step runs longer than 24 h.
+
 ## Admission gate (A19)
 
 Before reading M1 (control, connector direct path) or the relay hello, each accepted socket passes a gate:

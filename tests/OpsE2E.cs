@@ -447,23 +447,106 @@ namespace Keyway.Tests
             finally { standby.Dispose(); }
         }
 
-        [Test]
-        public static void O13_UnreportedRunsBecomeLost()
+        static void At(double minutes, Action a)
         {
+            Func<DateTime> real = Clock.Now;
+            DateTime t = DateTime.UtcNow.AddMinutes(minutes);
+            try { Clock.Now = delegate { return t; }; a(); }
+            finally { Clock.Now = real; }
+        }
+
+        static bool Audited(string action, string result) { return ((JsonArray)Admin("audit.list", J("{\"limit\":50}"))).Any(x => (string)x["action"] == action && (result == null || (string)x["result"] == result)); }
+
+        [Test]
+        public static void O13_RunsReportedRunningStayAliveSilentOnesAreLost()
+        {
+            hang.Reset();
             JsonArray r = (JsonArray)Admin("runbook.run", J("{\"name\":\"hang\",\"target\":\"name:web-2\"}"));
             string id = (string)r[0]["id"];
             Thread.Sleep(300);
             Assert.Equal("sent", Status(id), "running");
-            srv.MonitorOnce();
-            Assert.Equal("sent", Status(id), "not lost before the timeout");
-            Func<DateTime> real = Clock.Now;
-            try { Clock.Now = delegate { return DateTime.UtcNow.AddSeconds(KeywayServer.LostAfterSeconds + 60); }; srv.MonitorOnce(); }
-            finally { Clock.Now = real; }
-            Assert.Equal("lost", Status(id), "P5: a run with no result becomes lost");
-            Assert.True(((JsonArray)Admin("audit.list", J("{\"limit\":20}"))).Any(x => (string)x["action"] == "runbook.lost"), "lost run audited");
+            // R2: the agent lists the run in each heartbeat (agent heartbeat here is 1 h, so the test sends them by hand).
+            At(9, delegate { a2.HeartbeatNow(); srv.MonitorOnce(); });
+            At(18, delegate { srv.MonitorOnce(); });
+            Assert.Equal("sent", Status(id), "9 minutes since the last report: not lost (alerts.runSilentMinutes default 10)");
+            At(200, delegate { a2.HeartbeatNow(); srv.MonitorOnce(); });
+            Assert.Equal("sent", Status(id), "a long run that keeps reporting is not lost after the old 3 h limit");
+            At(215, delegate { srv.MonitorOnce(); });
+            Assert.Equal("lost", Status(id), "P5/R2: 15 minutes without a report: lost");
+            Assert.True(((string)Run(id)["output"]).Contains("stopped reporting"), "the reason says why");
+            Assert.True(Audited("runbook.lost", "lost"), "lost run audited");
+            a2.HeartbeatNow();
+            Assert.True(Audited("runbook.late", "running"), "R2 (P2): the agent still lists a lost run: recorded and audited");
             hang.Set();
+            WaitFor(delegate { return Status(id) == "done"; }, "late result recorded");
+            Assert.True(((string)Run(id)["output"]).Contains("late result"), "late result kept, marked late");
+            Assert.True(Audited("runbook.late", "done"), "late result audited");
+        }
+
+        [Test]
+        public static void O15_DeadlineAndAgentStepCap()
+        {
+            hang.Reset();
+            JsonArray r = (JsonArray)Admin("runbook.run", J("{\"name\":\"hang\",\"target\":\"name:web-2\"}"));
+            string id = (string)r[0]["id"];
             Thread.Sleep(300);
-            Assert.Equal("lost", Status(id), "a late result does not resurrect it");
+            At(23 * 60, delegate { a2.HeartbeatNow(); srv.MonitorOnce(); });
+            Assert.Equal("sent", Status(id), "still reported running at 23 h");
+            At(24 * 60 + 5, delegate { a2.HeartbeatNow(); srv.MonitorOnce(); });
+            Assert.Equal("lost", Status(id), "R2 (P1): the absolute deadline (alerts.runDeadlineHours, 24) holds even while reported running");
+            Assert.True(((string)Run(id)["output"]).Contains("runDeadlineHours"), "deadline named");
+            hang.Set();
+            WaitFor(delegate { return (string)Run(id)["status"] != "lost"; }, "late result");
+
+            // R2 (P3): a hung step that the agent keeps reporting is killed at its cap (agent.json stepTimeoutSeconds,
+            // default 4 h; 2 s here) and reported as timed out, with a real process.
+            Agent.ProcessRunner fake = Agent.Runner; int oldCap = Agent.DefaultStepSeconds;
+            Runbook sleepy = new Runbook(); sleepy.Args = new List<string>();
+            if (Os.Family == "windows") { sleepy.File = "ping"; sleepy.Args.Add("-n"); sleepy.Args.Add("60"); sleepy.Args.Add("127.0.0.1"); }
+            else { sleepy.File = "sleep"; sleepy.Args.Add("60"); }
+            a2.Config.Runbooks["sleepy"] = sleepy;
+            Agent.Runner = oldRunner; Agent.DefaultStepSeconds = 2;
+            try
+            {
+                JsonArray r2 = (JsonArray)Admin("runbook.run", J("{\"name\":\"sleepy\",\"target\":\"name:web-2\"}"));
+                string id2 = (string)r2[0]["id"];
+                Thread.Sleep(300);
+                a2.HeartbeatNow();
+                Assert.Equal("sent", Status(id2), "reported running");
+                WaitFor(delegate { return Status(id2) != "sent"; }, "the step cap ends the hung step");
+                Assert.Equal("timeout", Status(id2), "killed at the cap and reported, not left running");
+                Assert.True(Audited("runbook.result", "timeout"), "audited");
+            }
+            finally { Agent.Runner = fake; Agent.DefaultStepSeconds = oldCap; a2.Config.Runbooks.Remove("sleepy"); }
+        }
+
+        [Test]
+        public static void O16_OldAgentKeepsTheThreeHourRule()
+        {
+            // R2 compatibility: an agent from before R2 sends no "running"; the server keeps the old rules for it.
+            hang.Reset();
+            NodeHome h3 = AgentHome("web-3");
+            Mux m = h3.Connect("agent");
+            List<string> got = new List<string>();
+            m.OnEvent = delegate (string name, JsonObject p) { lock (got) got.Add((string)p["id"]); };
+            JsonObject hello = new JsonObject(); hello["version"] = "0.1.0-old";
+            m.Call("hello", hello);
+            try
+            {
+                JsonArray r = (JsonArray)Admin("runbook.run", J("{\"name\":\"hang\",\"target\":\"name:web-3\"}"));
+                string id = (string)r[0]["id"];
+                WaitFor(delegate { lock (got) return got.Contains(id); }, "old agent got the run");
+                At(60, delegate { m.Call("heartbeat", hello); srv.MonitorOnce(); });
+                Assert.Equal("sent", Status(id), "old agent: not lost after an hour of silence");
+                At(3 * 60 + 2, delegate { srv.MonitorOnce(); });
+                Assert.Equal("lost", Status(id), "old agent: lost after 3 h, as before");
+                JsonArray r2 = (JsonArray)Admin("runbook.run", J("{\"name\":\"hang\",\"target\":\"name:web-3\"}"));
+                string id2 = (string)r2[0]["id"];
+                WaitFor(delegate { lock (got) return got.Contains(id2); }, "second run sent");
+                m.Call("hello", hello);
+                Assert.Equal("lost", Status(id2), "old agent: a new hello without the result means lost, as before");
+            }
+            finally { m.Dispose(); hang.Set(); }
         }
 
         [Test]
@@ -477,6 +560,126 @@ namespace Keyway.Tests
             s.Configure = delegate (ServerConfig c) { c.ApiPublic = true; };
             try { UserFacingException e = Assert.Throws<UserFacingException>(delegate { s.Start(); }, "P1: public API without TLS refused"); Assert.True(e.Message.Contains("plain HTTP"), e.Message); }
             finally { s.Dispose(); }
+        }
+
+        [Test]
+        public static void O17_ApiKeyScopesPerRoute()
+        {
+            // R3: every route names its scope (OpenAPI shows it); every write route has a scope that is not "read".
+            JsonObject doc = (JsonObject)JsonNode.Parse(Body(Http("GET", "/openapi.json", null, null)));
+            int writes = 0;
+            foreach (KeyValuePair<string, JsonNode> path in (JsonObject)doc["paths"])
+                foreach (KeyValuePair<string, JsonNode> op in (JsonObject)path.Value)
+                {
+                    string scope = (string)op.Value["x-keyway-scope"], what = op.Key.ToUpperInvariant() + " " + path.Key;
+                    Assert.True(KeywayServer.ApiScopes.Contains(scope), what + " has a known scope: " + scope);
+                    if (op.Key != "get" && path.Key != "/api/v1/policy/check") { writes++; Assert.True(scope != "read" && scope != "write", what + " has its own write scope, not read: " + scope); }
+                    if (op.Key == "get") Assert.Equal("read", scope, what + " reads");
+                }
+            Assert.True(writes >= 5, "found the write routes");
+
+            JsonObject made = (JsonObject)Admin("apikey.create", J("{\"name\":\"sess-ops\",\"scope\":\"sessions:write\"}"));
+            string sk = (string)made["key"];
+            Assert.True(made["warning"] == null, "no warning for a narrow scope");
+            Assert.Equal(200, (int)Http("GET", "/api/v1/nodes", sk, null).StatusCode, "every key can read");
+            HttpResponseMessage no = Http("PUT", "/api/v1/policy", sk, "{}");
+            Assert.Equal(403, (int)no.StatusCode, "sessions:write can't change the policy");
+            Assert.True(Body(no).Contains("policy:write"), "the 403 names the missing scope");
+            Assert.True(((JsonArray)Admin("audit.list", J("{\"limit\":20}"))).Any(x => (string)x["action"] == "api.call" && (string)x["result"] == "denied" && (string)x["details"]["needs"] == "policy:write"), "the refusal is audited with the scope");
+            Assert.Equal(403, (int)Http("POST", "/api/v1/runs", sk, "{\"name\":\"hang\",\"target\":\"name:web-1\"}").StatusCode, "nor run runbooks");
+            Assert.Equal(400, (int)Http("DELETE", "/api/v1/sessions/nope", sk, null).StatusCode, "but may end sessions (400: no such session)");
+
+            JsonObject pw = (JsonObject)Admin("apikey.create", J("{\"name\":\"pol\",\"scope\":\"policy:write\"}"));
+            Assert.True(((string)pw["warning"]).Contains("admin"), "policy:write warns that it is admin-equivalent");
+            Assert.True(Assert.Throws<UserFacingException>(delegate { Admin("apikey.create", J("{\"name\":\"typo\",\"scope\":\"session:write\"}")); }, "typo").Hint.Contains("sessions:write"), "an unknown scope is refused with the list");
+            Assert.True(Assert.Throws<UserFacingException>(delegate { Admin("apikey.create", J("{\"name\":\"both\",\"scope\":\"runs:write,approvals:write\"}")); }, "four-eyes").Message.Contains("approvals:write"), "no key requests and approves");
+            Assert.Equal("sessions:write", (string)((JsonArray)Admin("apikey.list", null)).First(x => (string)x["name"] == "sess-ops")["scope"], "apikey list shows the scopes");
+            Admin("apikey.revoke", J("{\"name\":\"sess-ops\"}")); Admin("apikey.revoke", J("{\"name\":\"pol\"}"));
+        }
+
+        [Test]
+        public static void O18_WatchdogFencesAStalledServerNotAPausedOne()
+        {
+            string d = TestDir.New("fencesrv");
+            ServerConfig cfg = new ServerConfig();
+            cfg.Listen = "127.0.0.1:0"; cfg.RelayListen = "127.0.0.1:0"; cfg.ConsoleListen = "127.0.0.1:0"; cfg.MonitorSeconds = 3600;
+            KeywayServer.Init(d, cfg);
+            KeywayServer a = new KeywayServer(d);
+            a.Start();
+            string fenced = null;
+            a.Fence = delegate (string why) { fenced = why; a.Dispose(); };   // tests inject the fence (the real one kills the process)
+            long offset = 0;
+            a.Ticks = delegate { return Environment.TickCount64 + Interlocked.Read(ref offset); };
+            a.StartWatchdog(3000, 300);
+            KeywayServer b = new KeywayServer(d);
+            bool took = false;
+            b.StartStandby(delegate { took = true; });
+            try
+            {
+                Thread.Sleep(2000);
+                Assert.True(fenced == null, "a healthy server passes its probes: " + fenced);
+                JsonObject wd = (JsonObject)a.AdminRpc("default", "t", true, "status", null)["margins"]["watchdog"];
+                Assert.True((bool)wd["on"] && (int)wd["failedProbes"] == 0, "status shows the watchdog margin: " + wd.ToJsonString());
+                Assert.True(File.Exists(Path.Combine(d, "active.lease")), "the display-only lease is written");
+
+                a.StallProbeForTests = true;
+                WaitFor(delegate { return (int)a.AdminRpc("default", "t", true, "status", null)["margins"]["watchdog"]["failedProbes"] >= 4; }, "probes fail");
+                Interlocked.Add(ref offset, 60000);   // the process "was paused" for a minute
+                Thread.Sleep(500);
+                Assert.True(fenced == null, "P1: a paused process starts over instead of fencing");
+
+                for (int i = 0; i < 200 && fenced == null; i++) Thread.Sleep(50);
+                Assert.True(fenced != null && fenced.Contains("stalled"), "a stalled serving path fences: " + fenced);
+                WaitFor(delegate { return took; }, "the standby takes over when the fenced server lets go of the lock");
+                JsonArray audit = (JsonArray)b.AdminRpc("default", "t", true, "audit.list", J("{\"limit\":20}"));
+                Assert.True(audit.Any(x => (string)x["action"] == "ha.takeover" && ((string)x["details"]["previous"]).Contains("pid " + Environment.ProcessId)), "takeover audited with the old lease's pid and host");
+            }
+            finally { a.Dispose(); b.Dispose(); }
+
+            // P1: a process killed mid-append leaves a cut audit line; the next start keeps the evidence and repairs the tail.
+            File.AppendAllText(Path.Combine(d, "audit.jsonl"), "{\"b\":\"{\\\"seq\\\":99");
+            KeywayServer c = new KeywayServer(d);
+            c.Start();
+            try
+            {
+                Assert.True(((JsonArray)c.AdminRpc("default", "t", true, "audit.list", J("{\"limit\":5}"))).Any(x => (string)x["action"] == "audit.repair"), "the repair is audited");
+                Assert.True((bool)c.AdminRpc("default", "t", true, "audit.verify", null)["ok"], "the chain is intact after the repair");
+                Assert.True(Directory.GetFiles(d, "audit.jsonl.partial-*").Length == 1, "the cut bytes are kept");
+            }
+            finally { c.Dispose(); }
+        }
+
+        [Test]
+        public static void O19_SiemLagAlert()
+        {
+            // R4 (P5): an unreachable collector is not silent: past siem.maxLagMinutes the server alerts and audits siem.lag.
+            SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"syslog\": \"relp://127.0.0.1:1\", \"maxLagMinutes\": 1 }");
+            try
+            {
+                Admin("status", null);
+                WaitFor(delegate { SiemForwarder f = srv.SiemFor("default"); return f != null && f.BehindSince > 0; }, "the export falls behind");
+                srv.MonitorOnce();
+                Assert.False(Audited("siem.lag", null), "not before maxLagMinutes");
+                At(3, delegate { srv.MonitorOnce(); });
+                Assert.True(Audited("siem.lag", "failed"), "siem.lag audited");
+                lock (hooks) Assert.True(hooks.Any(h => h.Contains("SIEM export is") && h.Contains("behind")), "and alerted");
+                JsonNode m = null;
+                At(3, delegate { m = Admin("status", null)["margins"]["siem"]; });
+                Assert.True(m != null && (long)m["behindSeconds"] >= 120, "status shows the SIEM lag: " + (m == null ? "null" : m.ToJsonString()));
+            }
+            finally { SetPolicy(Window(-1, 1), null); }
+        }
+
+        [Test]
+        public static void O20_BadFenceSettingFailsAtStart()
+        {
+            // P5: `serve` and `serve --standby` check fenceAfterSeconds at process start, not at the takeover.
+            string d = TestDir.New("fencecfg");
+            ServerConfig cfg = new ServerConfig();
+            cfg.Listen = "127.0.0.1:0"; cfg.RelayListen = "127.0.0.1:0"; cfg.ConsoleListen = "127.0.0.1:0"; cfg.FenceAfterSeconds = 5;
+            KeywayServer.Init(d, cfg);
+            using (KeywayServer s = new KeywayServer(d))
+                Assert.True(Assert.Throws<UserFacingException>(delegate { s.CheckServeConfig(); }, "5 s is refused").Message.Contains("15 to 600"), "the message names the range");
         }
 
         [Test]

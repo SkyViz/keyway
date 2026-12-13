@@ -30,6 +30,8 @@ namespace Keyway.Tests
         static HttpLite idp;
         static RSA idpKey;
         static readonly Dictionary<string, JsonObject> codes = new Dictionary<string, JsonObject>();
+        static string subOverride;   // R5: the IdP account behind an address changes (recycled or reassigned address)
+        static JsonObject UserArg(string u) { JsonObject o = new JsonObject(); o["user"] = u; return o; }
         static readonly List<string> hooks = new List<string>();
         static readonly HttpClient http = new HttpClient();
 
@@ -100,7 +102,7 @@ namespace Keyway.Tests
                 // PKCE: the verifier must match the challenge the browser carried.
                 if (Pkce.Challenge(f["code_verifier"]) != (string)c["challenge"]) return HttpResp.Json(400, "{\"error\":\"invalid_grant\",\"error_description\":\"pkce\"}");
                 JsonObject claims = new JsonObject();
-                claims["iss"] = IdpBase; claims["aud"] = "keyway"; claims["sub"] = (string)c["email"]; claims["email"] = (string)c["email"]; claims["email_verified"] = true;
+                claims["iss"] = IdpBase; claims["aud"] = "keyway"; claims["sub"] = subOverride ?? ((string)c["email"]).ToLowerInvariant(); claims["email"] = (string)c["email"]; claims["email_verified"] = true;
                 claims["nonce"] = (string)c["nonce"]; claims["iat"] = Clock.Unix(); claims["exp"] = Clock.Unix() + 300; if (c["groups"] != null) claims["groups"] = c["groups"].DeepClone();
                 return HttpResp.Json(200, "{\"id_token\":\"" + IdentityUnitTests.MakeJwt(idpKey, "RS256", claims, "k1") + "\",\"token_type\":\"Bearer\"}");
             }
@@ -245,6 +247,22 @@ namespace Keyway.Tests
             Assert.True(Admin("audit.list", null).AsArray().Any(x => (string)x["action"] == "oidc.groups" && (string)x["result"] == "missing" && (string)x["actor"] == "erin"), "a missing groups claim is audited, not silent");
             NodeHome dana3 = SsoLogin(TestDir.New("dana3"), "dana@example.com", "[\"staff\"]", out st);
             Assert.Equal("dana", (string)dana3.Cfg["user"], "the owner can sign in again");
+
+            // R5 (P1): the name is bound to the IdP account (issuer + sub) that first used it.
+            Assert.True(Admin("audit.list", null).AsArray().Any(x => (string)x["action"] == "oidc.admit" && (string)x["actor"] == "dana" && (string)x["details"]["by"] == "allowedDomains"), "the audit says which list admitted the sign-in");
+            subOverride = "someone-else";
+            try
+            {
+                err = null;
+                try { SsoLogin(TestDir.New("dana4"), "dana@example.com", "[\"staff\"]", out st); } catch (UserFacingException e) { err = e; }
+                Assert.True(err != null && err.Message.Contains("different account"), "a recycled address (new sub) can't take dana over: " + (err == null ? "signed in" : err.Message));
+                Assert.True(Admin("audit.list", null).AsArray().Any(x => (string)x["action"] == "oidc.callback" && (string)x["result"] == "denied" && ((string)x["details"]["reason"]).Contains("different account")), "the refusal is audited");
+                Admin("sso.unbind", UserArg("dana"));
+                Assert.True(Admin("audit.list", null).AsArray().Any(x => (string)x["action"] == "sso.unbind" && (string)x["target"] == "dana"), "unbinding is audited");
+                NodeHome dana5 = SsoLogin(TestDir.New("dana5"), "dana@example.com", "[\"staff\"]", out st);
+                Assert.Equal("dana", (string)dana5.Cfg["user"], "after an admin unbinds it, the replaced account can sign in");
+            }
+            finally { subOverride = null; try { Admin("sso.unbind", UserArg("dana")); } catch (UserFacingException) { } }
         }
 
         static HttpResponseMessage Scim(string method, string path, string token, string body)
