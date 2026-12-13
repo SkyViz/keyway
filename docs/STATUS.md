@@ -186,7 +186,7 @@ Found and fixed by this test:
 Still not tested on a real system: F41 hypervisors (the VM has none), F47 UPSes, a real (non-simulated) patch run,
 OIDC with Google or Entra and SCIM with a real IdP, SIEM against a real collector, HA across machines, and macOS, BSD and arm64.
 
-## Real-system test: Okta SSO (2026-12-13)
+## Real-system test: Okta SSO (2026-12-13 UTC, 2026-12-12 local)
 
 A temporary Keyway server on WORKSTATION (127.0.0.1 only) used a real Okta org (Integrator Free Plan) as its
 OIDC identity provider. The owner created the Okta app and group and typed the client secret into the server

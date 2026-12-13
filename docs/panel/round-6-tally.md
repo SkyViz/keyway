@@ -144,3 +144,40 @@ What follows:
 - R6 and R7 are prepared locally. The CI workflow file is written and linted, but it isn't pushed, and nothing is
   downloaded, until the owner says yes in chat.
 - Everything else goes ahead.
+
+## Amendments from vote 6b
+
+- **R5 (P1):** `emailVerifiedOptional: true` is marked unsafe wherever users can edit their own e-mail:
+  - the server warns on every start while it is set;
+  - every admission without `email_verified` is audited (`oidc.unverified`);
+  - the docs say that the `sub` binding protects only users who have already signed in, not a first sign-in under an
+    allow-listed address.
+- **R7 (P3):** the Windows job runs only on `pull_request` and on manual `workflow_dispatch`, never on pushes. The
+  ubuntu job runs on pushes to `main` and on pull requests. Cost: about 6 min per push to `main`; about 6 + 2 × 10 =
+  26 billed min per pull request (Windows bills at 2x on private repos), against 2,000 free a month.
+- **R2 (P3):** a test checks that a hung step which keeps sending heartbeats is killed at its cap and reported
+  failed. It uses a short cap; the 4 h default is a config value.
+- **Okta record date (P3):** the test ran at 04:xx UTC on 2026-12-13, which is 2026-12-12 local. STATUS gives both.
+- **R1 (P2):** a probe passes only when `AcceptLoop` has dequeued that exact probe connection, signalled by a marker
+  or counter that advances. A completed `connect()` does not count, because the kernel answers handshakes into the
+  backlog even when the loop hangs. The check runs before `AcceptGate.Admit`, so a gate refusal during a connection
+  flood still counts as alive, and a DoS cannot make the active server fence itself.
+- **R4 (P5):** when the export cursor trails the audit log by more than `siem.maxLagMinutes` (default 15), the server
+  raises an Alert and writes an audit entry (`siem.lag`). This covers an unreachable, timing-out or endlessly
+  reconnecting collector.
+- **R7 (P4):** see the R7 amendment above. The Windows job no longer runs on pushes, and the C2.2 request to the
+  owner gives the 2x cost.
+
+## Vote 6c: amended designs
+
+| P1 | P2 | P3 | P4 | P5 | Result |
+|---|---|---|---|---|---|
+| a | a | a | a | a | **accepted 5/5** |
+
+Notes from P4 and P5 (not blocking): the owner pushes straight to `main`, and the Windows CI job doesn't run on
+pushes, so `workflow_dispatch` has to be run by hand after Windows-relevant changes. This note goes in the owner's
+C2.2 request.
+
+Build order: R5, R2, R3, R1, R4, then the local-only parts of R6 and R7.
+- R6: SPDX headers and README text; no download.
+- R7: the workflow file is kept outside `.github/workflows/` so it can't run; `e2e.sh` gets its `|| bad` fixes.
