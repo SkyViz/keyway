@@ -34,9 +34,10 @@ while IFS= read -r -d '' line; do
     echo "SOURCE ARCHIVE REFUSED: $path looks like a key or local data"; exit 1; fi
 done < <(git ls-files -s -z)
 PATTERN='BEGIN [A-Z ]*PRIVATE KEY|kwapi_[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{20,}|kwc1\.[A-Za-z0-9_-]{40,}'
-# Vote 8b/8c (P1, P4): grep exits 1 for "nothing found" and 2 if it can't read a file. xargs turns any 1-125 into 123, so each
-# grep turns 2 into 255 itself (xargs then stops with 124). Only 0 (found) or 123 (nothing found) may continue, and
-# set -e must not end the script before the check runs.
+# Vote 8b-8d (P1, P4): grep exits 0 (found), 1 (nothing found) or 2 (could not read a file). Each grep below turns 1 into 0
+# and 2 into 255, which makes xargs stop with 124, so a clean run gives 0 and a read error is refused. 123 stays allowed
+# only as a harmless fallback. `|| rc=$?` keeps set -e from ending the script before the check runs; matches are caught
+# by the -z "$LEAK" test below.
 rc=0
 LEAK=$(cat "$REG" "$EXEC" | xargs -0 sh -c 'grep -lE "$0" "$@"; r=$?; [ $r -le 1 ] || exit 255' "$PATTERN") || rc=$?
 case $rc in 0|123) ;; *) echo "SOURCE ARCHIVE REFUSED: the leak check could not read every file (exit $rc)"; exit 1 ;; esac

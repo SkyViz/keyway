@@ -322,3 +322,19 @@ The proposal and the options:
 - P3: with no archive and no `sourceUrl`, `keyway status`, the page footers and the console links still pointed at a 404. They now show the reason, and the device line says the address may not be reachable.
 - P4: two version constants could drift apart. A unit test keeps `NodeHome.Version` equal to `KeywayServer.Version`.
 - Also done from the notes: 304 on `If-None-Match` (P5), and the leak check fails if grep can't read a file (P1).
+
+**8c (re-vote): 4 of 5, passed.**
+- P2 and P3 voted a; P1 and P5 had already voted a in 8b.
+- P4 voted b: under `set -e` the leak check could end package.sh early, and xargs hid grep's read error. That was fixed.
+
+**8d (P4 on its fix): a.** All five seats accept the source offer.
+
+**Follow-ups:**
+- the 304 no longer sends Content-Length (P2's note);
+- the leak-check comment was corrected (P4's note).
+
+**Verified at commit a4d0e9b:**
+- 165/165 tests with the BC provider.
+- 165 tests with the native provider: one run failed `OpsE2E.O08_SiemExport` with a Windows file-in-use error on the SIEM cursor file. That test passed in 3 of 3 re-runs, so it looks like a flake unrelated to vote 8.
+- e2e 43/43 in dev mode and against the unpacked win-x64 package.
+- A clean package (`dirty: false`); 10/10 checksums OK.
