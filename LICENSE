@@ -8,5 +8,4 @@ Keyway uses two licenses:
 The SPDX-License-Identifier line at the top of each source file says which license applies to that file.
 See LICENSES/README.md for the full list and for third-party notices.
 
-(The full license texts still have to be copied verbatim from the official sources into LICENSES/ before the
-repository is published: https://www.gnu.org/licenses/agpl-3.0.txt and https://www.apache.org/licenses/LICENSE-2.0.txt)
+The full texts are in LICENSES/AGPL-3.0-only.txt and LICENSES/Apache-2.0.txt.

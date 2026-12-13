@@ -90,7 +90,7 @@ Platforms: [PLATFORMS.md](PLATFORMS.md). Comparison with Tailscale and Twingate:
 | F62 | MCP server for AI agents | ✅ | `keyway mcp` (as the user: ls, status; `--allow-connect` adds forwards and JIT requests, all policy-checked by the server) and `keyway-server mcp` (admin, over the REST API with an API key so root.key stays offline; read-only unless `--allow-writes` and a key with `sessions:write`) | ClientsE2E.C07, OpsE2E.O10 |
 | F63 | Self-hostable single binary, HA option | ◐ | One process; service units for every OS; `serve --standby` on the same data folder takes over when the active process stops or dies (exclusive lock; clients list both addresses). Tested with two processes on one local disk: it survives a process crash, not the loss of the machine (keys are DPAPI-bound on Windows; elsewhere they would sit on shared storage). `serve` fences itself: if its serving path stalls (the state lock or the control accept loop) for 45 s, it kills itself without a crash dump, the standby takes over and audits it, and `service install --ha` brings the fenced node back as a standby. A frozen process (SIGSTOP, a paused VM) or a dead host still needs an external watchdog | OpsE2E.O12/O18, e2e.sh |
 | F64 | Offline operation on cached policy | ✅ | `keyway offline` fetches signed offline grants for unconditional rules; when control is down, sessions use them on the direct path | DataPlaneE2E.D08 |
-| F65 | Open source, open policy format | ◐ | SPDX headers everywhere, license split decided (0006), .NET runtime license and notices shipped in packages. Missing: the full AGPL and Apache texts (to be copied verbatim from the official sources; waiting for the owner's OK to download them), the AGPL section 13 source offer to network users in the console and API, publishing: list X | |
+| F65 | Open source, open policy format | ◐ | SPDX headers everywhere, license split decided (0006), .NET runtime license and notices shipped in packages. Full AGPL-3.0 and Apache-2.0 texts in `LICENSES/` (2026-12-13). Missing: the AGPL section 13 source offer to network users in the console and API, publishing: list X | |
 | F66 | Free self-hosted; free hosted tier | ◐ | Self-hosted works; multi-tenant mode exists. Hosted service: list X | |
 
 ## Panel items outside F1–F66
@@ -157,8 +157,8 @@ deadlines (R2), per-route API key scopes (R3), RELP (R4) and `allowedEmails` (R5
 - **SSO:** a real test with Google or Entra, with the owner's accounts.
 - **RELP:** an interop test against a real rsyslog `imrelp` (CI ubuntu job or the VM) before F56 claims RELP works
   with real collectors.
-- **Licenses (R6):** the full AGPL-3.0 and Apache-2.0 texts, copied verbatim, waiting for the owner's OK to download
-  them; then the AGPL section 13 source offer in the console and API.
+- **Licenses (R6):** the full texts are in `LICENSES/` (2026-12-13). Still to do: the AGPL section 13 source offer to
+  network users in the console and API.
 - **CI (R7):** the workflow is ready in `ci/` and inactive until the owner agrees to the Actions minutes.
 - **HA across machines:** the lock is per data folder; a second machine needs storage with working locks.
 
