@@ -56,5 +56,5 @@ firewall yourself.
 | `src/Keyway.Server` | AGPL-3.0-only | Control plane, store, audit log, relay, console backend, alerts, GitHub sync |
 | `src/keyway`, `src/keyway-connector`, `src/keyway-agent` | Apache-2.0 | Command-line programs |
 | `src/keyway-server` | AGPL-3.0-only | Server and admin CLI |
-| `web/` | AGPL-3.0-only | Console (plain HTML/CSS/JS, no build step) |
+| `web/` | AGPL-3.0-only | Console: ES modules, HTML and CSS, no build step and no third-party code (see `console/README.md`) |
 | `tests/` | Apache-2.0 | Test runner, unit tests, end-to-end tests |

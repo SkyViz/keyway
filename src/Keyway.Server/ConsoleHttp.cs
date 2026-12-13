@@ -23,8 +23,18 @@ namespace Keyway.Server
 
         sealed class Sess { public string Tenant; public long Expires; }
 
-        static readonly Dictionary<string, string> Static = new Dictionary<string, string> {
-            { "/", "index.html" }, { "/index.html", "index.html" }, { "/app.js", "app.js" }, { "/app.css", "app.css" } };
+        /// Vote 7: the console serves this explicit list and nothing else from web/ (never a directory listing or a path
+        /// built from the request). A test checks that every file under web/ is listed here with the right type.
+        public static readonly Dictionary<string, string> StaticFiles = new Dictionary<string, string> {
+            { "/", "index.html" }, { "/index.html", "index.html" }, { "/app.css", "app.css" },
+            { "/js/main.js", "js/main.js" }, { "/js/dom.js", "js/dom.js" }, { "/js/api.js", "js/api.js" }, { "/js/ui.js", "js/ui.js" },
+            { "/js/views/overview.js", "js/views/overview.js" }, { "/js/views/fleet.js", "js/views/fleet.js" },
+            { "/js/views/control.js", "js/views/control.js" }, { "/js/views/audit.js", "js/views/audit.js" } };
+
+        public static string ContentType(string file)
+        {
+            return file.EndsWith(".js") ? "text/javascript; charset=utf-8" : file.EndsWith(".css") ? "text/css; charset=utf-8" : "text/html; charset=utf-8";
+        }
 
         public ConsoleHttp(KeywayServer srv, string listen)
         {
@@ -50,11 +60,13 @@ namespace Keyway.Server
         HttpResp Handle(HttpReq req)
         {
             string file;
-            if (req.Method == "GET" && Static.TryGetValue(req.Path, out file))
+            if (req.Method == "GET" && StaticFiles.TryGetValue(req.Path, out file))
             {
                 if (webDir == null) return HttpResp.Text(404, "text/plain", "web/ folder not found (set KEYWAY_WEB)");
-                string ct = file.EndsWith(".js") ? "text/javascript; charset=utf-8" : file.EndsWith(".css") ? "text/css; charset=utf-8" : "text/html; charset=utf-8";
-                return HttpResp.Text(200, ct, File.ReadAllText(Path.Combine(webDir, file)));
+                HttpResp page = HttpResp.Text(200, ContentType(file), File.ReadAllText(Path.Combine(webDir, file.Replace('/', Path.DirectorySeparatorChar))));
+                // Vote 7: a second CSP header adds Trusted Types on top of HttpLite's default-src 'self' (both are enforced).
+                page.ExtraHeaders.Add("Content-Security-Policy: require-trusted-types-for 'script'");
+                return page;
             }
             if (req.Method == "GET" && req.Path == "/api/health") return HttpResp.Json(200, "{\"ok\":true,\"crypto\":\"" + Suite.Id + "\"}");
             if (req.Method != "POST") return HttpResp.Json(404, "{\"error\":\"not found\"}");

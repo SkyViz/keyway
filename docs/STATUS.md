@@ -6,7 +6,7 @@ outside cryptographers. Don't rely on it to protect anything important until it 
 
 Legend: ✅ implemented and covered by a test · ◐ partly implemented (what's missing is listed) · **X** cannot be built
 on WORKSTATION (the blocker is listed in [list X](#list-x-cannot-be-built-here)).
-Feature numbers are from [`../../FEATURES.md`](../../FEATURES.md) Part 4. Tests: `tools/build.sh test` (161 tests, also run with `KEYWAY_CRYPTO=bc`; `tools/e2e.sh` 39 checks)
+Feature numbers are from [`../../FEATURES.md`](../../FEATURES.md) Part 4. Tests: `tools/build.sh test` (162 tests, also run with `KEYWAY_CRYPTO=bc`; `tools/e2e.sh` 41 checks)
 and `tools/e2e.sh` (33 process-level checks, including an HA takeover after a hard kill). Both pass on WORKSTATION
 (Windows 11, .NET 10) with Windows CNG and with BouncyCastle only (`KEYWAY_CRYPTO=bc`, the macOS/BSD path).
 Platforms: [PLATFORMS.md](PLATFORMS.md). Comparison with Tailscale and Twingate: [PARITY.md](PARITY.md).
@@ -157,6 +157,8 @@ deadlines (R2), per-route API key scopes (R3), RELP (R4) and `allowedEmails` (R5
 - **SSO:** a real test with Google or Entra, with the owner's accounts.
 - **RELP:** an interop test against a real rsyslog `imrelp` (CI ubuntu job or the VM) before F56 claims RELP works
   with real collectors.
+- **Console (vote 7):** redesigned on the modern web platform (`console/README.md`). Still to do: run `tsc --noEmit` over the
+  `// @ts-check` JSDoc in CI, and an outside accessibility review.
 - **Licenses (R6):** the full texts are in `LICENSES/` (2026-12-13). Still to do: the AGPL section 13 source offer to
   network users in the console and API.
 - **CI (R7):** the workflow is ready in `ci/` and inactive until the owner agrees to the Actions minutes.

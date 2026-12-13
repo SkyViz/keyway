@@ -204,3 +204,86 @@ Evidence:
 - tools/e2e.sh 39/39, from the repo root and from `tools/`;
 - 9 packages, checksums OK;
 - a mixed-version run (old server with new agent, new server with old agent): both runs done, none lost.
+
+## Vote 7: console redesign ("unslop") and frontend stack (2026-12-13)
+
+Owner request: "unslop this tool's (Keyway) UI/UX with modernizing Frontend tech stack".
+
+| | P1 | P2 | P3 | P4 | P5 |
+|---|---|---|---|---|---|
+| Q1 stack | A | A | A | A | A |
+| Q2 direction | amend | amend | amend | amend |
+| Q3 guardrails | amend | amend | amend | amend | amend |
+
+**Q1 decided 5/5: A, the modern web platform with no build step and no third-party code.** That means:
+- ES modules for each view, an in-house render helper and hash router;
+- native `<dialog>`;
+- modern CSS (`@layer`, nesting, oklch, container queries, `:focus-visible`);
+- in-house SVG icons, system fonts, JSDoc with `// @ts-check`.
+
+B, C and D each need a download (a fresh owner yes) and leave a dependency to maintain.
+
+Merged amendments:
+
+Data honesty
+- The access map and the audit strip show only what the RPC returned. An empty state is plain, and there is no simulated "verifying" animation.
+- The strip turns "verified" only after the server's own verify succeeds. A tampered entry is marked in words and in place, not by colour alone.
+- The key-bitting drawing is aria-hidden, sits beside the full mono fingerprint and never appears alone. It is never offered as a way to compare keys (P1, P3, P4).
+
+Overview
+- A health list of the existing `status.margins` (watchdog, runs, siem) is required. It shows each value against its limit with a text state (ok, near, over).
+- The access map becomes a table above about 50 nodes (P5).
+
+Refresh
+- Auto-refresh runs at most every 10 s and pauses while the tab is hidden.
+- The page shows "updated N s ago", and a stale banner when a fetch fails (P5).
+
+Security
+- Honour `prefers-reduced-motion`.
+- No tokens, fingerprints or user names in the URL hash.
+- ConsoleHttp serves an explicit file list, never a directory.
+- Every destructive dialog names its exact target (P3).
+- The HttpLite headers stay. The CSP gains `require-trusted-types-for 'script'`.
+- The DOM is built only with createElement/createElementNS, textContent and an allow-list of attributes: no innerHTML, no `on*` attributes, no `javascript:` or off-origin URLs.
+- localStorage holds only the theme choice.
+- The X-Keyway header plus the SameSite=Strict cookie stay the only RPC auth (P1).
+
+Tests
+- An e2e check that each served file loads under the CSP and each tab's deep link resolves (P3).
+- A .NET test that walks `web/` and checks for each file:
+  - it is on ConsoleHttp's allow-list;
+  - it has the right MIME type;
+  - it has the SPDX AGPL header;
+  - it has no inline `<script>`, `style=` or `innerHTML`.
+- No generated or minified files.
+- `// @ts-check` is documented as unchecked until tsc runs in CI (P4).
+
+Network (P2):
+- HttpLite closes every connection, so a page can use at most about 10 module files, all listed as `<link rel="modulepreload">`.
+- A refresh tick makes one RPC, rotating through the view's sources, so the console makes at most one RPC per 10 s with no new server endpoint, as the "same RPC API" guardrail requires.
+
+Settled without arbitration: P5 asked for `Cache-Control: no-cache` and P1 for `no-store`. `no-store` (today's value) also gives P5's guarantee that an upgrade never runs a mix of old and new modules, so both aims hold.
+
+Direction (unslop):
+- **Product:** a self-hosted zero-trust gateway. Admins see who reaches which server, approve access, end sessions and prove the audit log is intact.
+- **Character:** exact, watchful, unhurried.
+- **World:** a locksmith's key cabinet on a night-shift operations desk.
+- **Moments:** the access map on Overview; the hash-chain strip on Audit.
+- **Signature:** the key-bitting profile beside fingerprints.
+
+## Vote 7b and 7c: review of the built console (2026-12-13)
+
+**7b:** all five reviewers found a defect, and each one was fixed.
+
+| Seat | Defect | Fix |
+|---|---|---|
+| P1 | The verify result and the last view survived sign-out | showSignIn clears all state, empties the view and calls each view's `reset()` |
+| P2 | No request timeout and no in-flight guard, so a stalled server piled up requests | `AbortSignal.timeout(15000)` in `post()`, plus a `ticking` guard |
+| P3 | The map implied permission and showed every session at the relay | The legend says "Configured route, not a permission"; the node is "Server and relay"; sessions are counted by route |
+| P4 | The e2e traversal probe was normalised by curl, and the file list was a third copy | `--path-as-is`; the list is read from index.html with a minimum of 10 files |
+| P5 | One fresh source hid a failing one | Freshness is tracked per source; the banner names the failing source and clears only when it recovers |
+
+**7c (re-vote): 4 of 5, passed.**
+- P2, P3, P4 and P5 voted a.
+- P1 voted b because a verify still running at sign-out could restore "Intact". That was fixed after the vote with an epoch counter in audit.js.
+- P5's note was also fixed: load-once sources (the policy) no longer age the "updated" time.

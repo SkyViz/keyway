@@ -29,6 +29,21 @@ $KS serve --data "$D/srv" > "$W/server.log" 2>&1 & PIDS+=($!)
 for i in $(seq 50); do curl -s "http://$CON/api/health" >/dev/null && break; sleep 0.2; done
 curl -s "http://$CON/api/health" | grep -q kw-pq-hybrid-v1 && ok "server up, console health reports kw-pq-hybrid-v1" || bad "server not up"
 
+step "console files (vote 7)"
+CF=0; CFN=0
+# The list comes from index.html itself (every href/src), so it can't drift from the page; ConsoleWebTests checks it
+# against ConsoleHttp.StaticFiles.
+for f in / $(grep -o '\(href\|src\)="/[^"]*"' web/index.html | sed 's/.*="\(.*\)"/\1/' | sort -u); do
+  CFN=$((CFN+1))
+  H=$(curl -s -D - -o /dev/null "http://$CON$f" | tr -d '\r')
+  case "$f" in /) want="text/html";; *.css) want="text/css";; *) want="text/javascript";; esac
+  echo "$H" | grep -q "^HTTP/1.1 200" && echo "$H" | grep -qi "^Content-Type: $want" && echo "$H" | grep -q "require-trusted-types-for 'script'" \
+    && echo "$H" | grep -q "default-src 'self'" && CF=$((CF+1)) || echo "  console file $f: $(echo "$H" | head -3 | tr '\n' ' ')"
+done
+[ "$CF" = "$CFN" ] && [ "$CFN" -ge 10 ] && ok "console: all $CFN files served with their type, CSP and Trusted Types" || bad "failed: console files ($CF of $CFN)"
+curl -s -o /dev/null -w "%{http_code}" "http://$CON/js/" | grep -q 404 && curl -s --path-as-is -o /dev/null -w "%{http_code}" "http://$CON/js/../server.json" | grep -q 404 \
+  && ok "console: no directory listing or path outside the list" || bad "failed: console serves something off its list"
+
 step "policy"
 cat > "$W/policy.json" <<EOF
 { "version": 1,
