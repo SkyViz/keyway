@@ -1,0 +1,146 @@
+# Round 6 tally: roadmap designs (ballot 6)
+
+Votes from the new panel (P1 security, P2 network, P3 product, P4 maintainer, P5 operations). The earlier panel
+agents couldn't be resumed in this forked session, so the same roles were seated again.
+
+| Item | P1 | P2 | P3 | P4 | P5 | Result |
+|---|---|---|---|---|---|---|
+| R1 HA self-fencing | b | b | b | b | b | change; the changes fit together, merged below |
+| R2 runs heartbeat | b | b | b | b | b | change, merged; **conflict C1** on the step-cap default |
+| R3 API scopes | b | a | b | b | b | change, merged |
+| R4 RELP | b | b | c | b | b | keep (4/5), with changes merged |
+| R5 allowedEmails | b | a | b | b | a | change, merged |
+| R6 licence texts | b | a | b | b | a | change, merged; **conflict C2** on consent |
+| R7 CI | b | b | b | b | b | change, merged; **conflict C2** on consent and cost |
+
+## Merged designs (for confirmation vote 6b)
+
+**R1.** These changes come from all five members.
+- A dedicated probe thread runs every 5 s. Each probe:
+  - takes `St.Sync` within 10 s;
+  - makes a loopback connect that the control accept loop answers.
+- The beat age is measured with a monotonic clock (`Environment.TickCount64`), never `Clock.Now`.
+- The server fences only after 3 missed probes, with the stale limit at max(45 s, 3 probe intervals).
+- No fencing if the watchdog's own tick gap shows the whole process was paused, for example a VM save or host sleep.
+- Before `FailFast`, crash dumps are turned off: no Windows Error Reporting (WER) dump, and core limit 0 on Unix.
+- `active.lease` is for display only and is never a signal to take over or kill. The OS lock stays the only fencing
+  token.
+- On takeover, the standby:
+  - raises an Alert;
+  - writes an audit entry with the old lease's pid, host and age;
+  - verifies and repairs the audit-log tail before it serves.
+- The fence action can be injected in unit tests. The watchdog starts only from `serve`. A test-only switch shortens
+  the threshold for e2e.
+- HA service units use `serve --standby`, so a fenced node rejoins as standby. e2e.sh checks that.
+- F63 row wording: "a server whose serving path stalls fences itself within about 60 s; a frozen process (SIGSTOP,
+  paused VM) or a dead host still needs an external watchdog". F63 stays ◐.
+
+**R2.**
+- `running: [ids]` travels in the existing `hello` and heartbeat `Report()` payload. There is no new RPC method, so
+  older servers keep working.
+- The server accepts only ids of its own `sent` runs for that node, at most 64.
+- Heartbeat age is measured on the server's clock when the heartbeat arrives.
+- Per-run last-progress times are persisted, and the 10-minute clock restarts at server start or takeover.
+- A run is lost after 10 minutes with no progress. Agents that send no `running` field keep the 3 h rule.
+- A late result or heartbeat for a lost run is recorded and audited as `runbook.late`.
+- The agent retries an unacknowledged `runbook.result` after reconnecting.
+- The agent still enforces a per-step cap: the runbook's own `timeoutSeconds`, with a default set by **C1**. The
+  server also keeps an absolute per-run deadline: the runbook timeout plus a margin, at most 24 h, then an alert.
+- Documented in PROTOCOL.md.
+
+**R3.**
+- Every Route in the table has an explicit scope, and an unmapped non-read route is denied to every key. Scopes:
+  - `read`: also covers POST `/policy/check`;
+  - `sessions:write`, `nodes:write`, `policy:write`, `tokens:write`, `runs:write`;
+  - `approvals:write`: reserved, and refused to keys that also hold `runs:write`;
+  - legacy `write`: all of them.
+- `apikey create` refuses unknown scopes and warns that `policy:write` and `tokens:write` are admin-equivalent.
+- `apikey list` shows scopes, and OpenAPI shows each route's scope.
+- A test walks `Routes` so that no non-read route can lack a named scope.
+- A 403 names the missing scope and is audited.
+- Known limitation #6 is rewritten.
+
+**R4.**
+- The client follows librelp's behaviour:
+  - check `open`'s rsp is 200 with `commands` containing `syslog`;
+  - txnr starts at 1 in each session and wraps at 999999999;
+  - each message is bare RFC 5424 with DATALEN in bytes and an LF trailer;
+  - up to 32 messages in flight;
+  - strict rsp parsing with a size limit; an unknown or out-of-order txnr means reconnect;
+  - handle `serverclose`;
+  - send `close` on shutdown.
+- The cursor moves only to the end of the contiguous acknowledged prefix.
+- Timeouts: 10 s to connect, 30 s for rsp.
+- Messages are trimmed at 8 KB (configurable).
+- Reconnects use the existing jittered backoff.
+- A repeatedly refused (poison) message raises an alert and is audited.
+- `relps://` verifies the collector's chain and hostname like `tls://`, with no plaintext fallback. Policy.cs accepts
+  `relp` and `relps`.
+- Fake-server tests cover: rsp 500, a silent server, `serverclose`, out-of-order rsp and a dropped connection.
+- F56 says "RELP: at-least-once, tested against an in-repo fake" until interop runs against real rsyslog `imrelp`
+  in CI (ubuntu job) or on the VM.
+
+**R5.**
+- `identity.oidc.allowedEmails`: entries are trimmed and must be lower case and well formed.
+- Admission by `allowedEmails` requires `email_verified` to be exactly true; a missing claim counts as unverified.
+  An explicit opt-out, `emailVerifiedOptional: true`, is for IdPs that never send the claim.
+- Either list can admit, and the audit records which one did.
+- A config with `userClaim: email` and both lists empty is still refused.
+- **P1's extra:** on the first SSO sign-in, bind the Keyway user to the issuer plus `sub`. A later sign-in with a
+  different `sub` is refused and audited.
+
+**R6.**
+- Fetch over HTTPS only from gnu.org and apache.org, saved as `LICENSES/AGPL-3.0-only.txt` and
+  `LICENSES/Apache-2.0.txt`.
+- Check each whole file against SPDX license-list-data, and record its SHA-256 in LICENSES/README.md.
+- Rewrite the paragraph in the top-level LICENSE.
+- Add SPDX headers to the tools/*.sh scripts.
+- F65 stays ◐: publishing is in list X, and the AGPL §13 source offer to network users doesn't exist yet. A follow-up
+  adds it to the console and API.
+
+**R7.**
+- Triggers: `push` to `main` and `pull_request`.
+- Jobs and limits:
+  - ubuntu on every trigger; windows only on `main` and on pull requests;
+  - `concurrency` with cancel-in-progress, and `timeout-minutes: 20`;
+  - `paths-ignore: docs/**`.
+- Shell and toolchain:
+  - `defaults.run.shell: bash`;
+  - setup-dotnet `10.0.x` with a committed `global.json`;
+  - NuGet cache keyed on the csproj files and Directory.Build.props.
+- Security: actions pinned by SHA; `permissions: contents: read`; `persist-credentials: false`; no
+  `pull_request_target`.
+- On failure, upload logs only, never data folders, which hold generated keys.
+- Dependabot keeps the action SHAs current.
+- The Windows job also runs `tools/build-nosdk.sh test`.
+- Before CI gates on e2e.sh, every check in it gets a `|| bad` branch, and the script asserts the expected count of
+  `ok` lines.
+
+**Extras adopted:**
+- Every new deny or failure path writes a signed audit entry, and its test asserts the entry (P1).
+- Every new threshold is a documented config value, and `status` shows its margin (P5).
+- A mixed-version test: an old agent with the new server, and a new agent with the old server (P5).
+- Each item updates STATUS, PARITY, PROTOCOL, FEATURE-TRACEABILITY and Follow-ups in the same change (P3, P4).
+- In Follow-ups, the Google or Entra OIDC test (with the owner's accounts) goes before RELP and CI (P3).
+
+## Conflicts for the 3-arbiter panel
+
+- **C1:** the agent's default step cap when a runbook sets no timeout. P3: 4 h. P5: 24 h. P1 and P4: the run's own
+  timeout, with a 24 h server maximum.
+- **C2:** consent. P1, P3 and P4 say the licence downloads (R6) and the CI workflow push and minutes (R7) need a
+  fresh owner yes in chat. P2 and P5 say the owner's message already authorised them. The owner's words, in chat:
+  "Continue further by created git project pushing the code and everything and then everything else without my
+  permission and with the agent rules mentioned earlier".
+
+## Arbitration (2 of 3 decides)
+
+| Conflict | A1 | A2 | A3 | Result |
+|---|---|---|---|---|
+| C1 default step cap | a (4 h) | a (4 h) | a (4 h) | **4 h (3/3)**, a documented config value; runbooks set their own `timeoutSeconds`; the server's absolute per-run cap is 24 h |
+| C2.1 licence downloads | b | b | b | **a fresh owner yes is needed (3/3)**: the owner adopted "the agent rules mentioned earlier", which include "no new downloads without a new explicit yes" |
+| C2.2 CI workflow push and minutes | b | b | b | **a fresh owner yes is needed (3/3)** for standing automation that uses metered minutes; pushing code is authorised |
+
+What follows:
+- R6 and R7 are prepared locally. The CI workflow file is written and linted, but it isn't pushed, and nothing is
+  downloaded, until the owner says yes in chat.
+- Everything else goes ahead.
