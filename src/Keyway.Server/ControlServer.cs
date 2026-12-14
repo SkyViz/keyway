@@ -42,6 +42,8 @@ namespace Keyway.Server
         // F65, vote 8: the AGPL-3.0 section 13 source offer (SourceOffer.cs). SourceUrl: an absolute https URL where a modified
         // copy's source is published (/source then redirects there). SourceServe=false turns the offer off: only for the copyright
         // holder's own deployments, it never releases anyone running a modified copy from section 13.
+        /// Vote 9: the public https base URL of the API listener, used to build `keyway account` links for the user panel.
+        public string WebUrl;
         public string SourceUrl;
         public bool SourceServe = true;
     }
@@ -130,6 +132,7 @@ namespace Keyway.Server
             Cfg = JsonSerializer.Deserialize<ServerConfig>(File.ReadAllText(P("server.json")), Store.Json);
             if (Configure != null) Configure(Cfg);
             LoadSourceOffer();
+            CheckWebUrl(Cfg.WebUrl);
             Key = KeyFile.LoadSigning(P("server.key"));
             RootPub = PublicKey.Parse(File.ReadAllText(P("root.pub")).Trim());
             mfaSeal = SealKey.ImportPrivate(KeyFile.Read(P("mfa.key")));
@@ -631,6 +634,7 @@ namespace Keyway.Server
                         if (mode != "own-only") rl.Add(O("name", Cfg.RelayName, "address", RelayAddress, "owner", "server"));
                         return O("relays", rl, "routing", mode, "preferDirect", pol.Routing.PreferDirect, "crypto", Suite.Id);
                     }
+                case "web.link": return WebLinkCreate(n);   // vote 9
                 case "request": return RequestAccess(n, pol, p);
                 case "mfa.verify": return MfaVerify(n, p);
                 case "sshcert": return IssueSshCert(n, pol, p);
@@ -642,6 +646,7 @@ namespace Keyway.Server
                         return a;
                     }
             }
+            if (method.StartsWith("me.") && n.Kind == "user") return MeRpc(n.TenantId, n.User, n, Actor(n), method, p);   // vote 9: same self-service as the web
             throw new UserFacingException("Unknown request '" + method + "'.", "Update your keyway client.");
         }
 
@@ -793,6 +798,16 @@ namespace Keyway.Server
             if (!d.Allowed) { Audit.Append(n.TenantId, Actor(n), "sshcert", res, "denied", O("reason", d.Reason)); throw new UserFacingException(d.Reason, d.Hint); }
             if (pol.Resources[res].Protocol != "ssh") throw new UserFacingException("'" + res + "' is not an SSH resource.", "");
             int minutes = Math.Min(Math.Max(I(p, "minutes", 60), 1), 720);
+            if (pol.Ssh != null && pol.Ssh.RequireRegisteredKeys)   // vote 9: only keys the person registered in My account
+            {
+                string fp; try { fp = ParseSshKey(S(p, "publicKey")).Fingerprint; } catch (UserFacingException) { fp = null; }
+                bool known; lock (St.Sync) known = fp != null && St.D.SshKeys.Any(x => x.TenantId == n.TenantId && x.User == n.User && x.Fingerprint == fp);
+                if (!known)
+                {
+                    Audit.Append(n.TenantId, Actor(n), "sshcert", res, "denied", O("reason", "unregistered key", "fingerprint", fp));
+                    throw new UserFacingException("This SSH key isn't registered to you" + (fp == null ? "." : " (" + fp + ")."), "Add its .pub file in the web app under My account, SSH keys.");
+                }
+            }
             string principal = d.Account ?? n.User;
             List<string> principals = new List<string> { principal };
             if (d.Ssh != null && d.Ssh.ExtraPrincipals != null) foreach (string x in d.Ssh.ExtraPrincipals) { string pr = x.Replace("{user}", n.User); if (!principals.Contains(pr)) principals.Add(pr); }   // F23 sudo-on-approval
@@ -1048,6 +1063,7 @@ namespace Keyway.Server
                         else x.FileBaseline = x.FileHashes == null ? null : new Dictionary<string, string>(x.FileHashes);
                         St.Save();
                         if (method == "nodes.revoke") Disconnect(x.Id);
+                        if (method == "nodes.revoke") EndWebSessionsFor(tenant, null, x.Id);   // vote 9: its web sessions end with it
                         if (method == "nodes.revoke")
                             foreach (LiveSession s in Sessions.Where(z => z.ClientNode == x.Id || z.ConnectorId == x.Id || (x.Fingerprint != null && z.ClientFingerprint == x.Fingerprint)))
                                 KillSession(s.Sid, actor, "device " + x.Name + " was revoked");
@@ -1140,6 +1156,18 @@ namespace Keyway.Server
                         Audit.Append(tenant, actor, "mfa.enroll", user, "ok", null);
                         return O("user", user, "secret", Totp.Base32(secret), "uri", Totp.Uri("Keyway " + t.Name, user, secret),
                                  "note", "Shown once. Add it to an authenticator app now.");
+                    }
+                case "mfa.reset":
+                    {
+                        // Vote 9 (P5): the lost-phone path. Works with the root key from the CLI even with the web and the IdP down.
+                        string user = S(p, "user");
+                        if (string.IsNullOrEmpty(user)) throw new UserFacingException("Which user?", "keyway-server mfa reset <user>");
+                        int n; lock (St.Sync) n = St.D.Mfa.RemoveAll(x => x.TenantId == tenant && x.User == user);
+                        if (n == 0) throw new UserFacingException(user + " has no two-factor set up.", "");
+                        St.Save();
+                        Audit.Append(tenant, actor, "mfa.reset", user, "ok", null);
+                        Alert(tenant, "Two-factor was reset for " + user + " by " + actor + ". They can enroll a new authenticator in My account.", O("user", user, "by", actor));
+                        return O("ok", true, "user", user, "note", user + " can now enroll a new authenticator in My account (or ask you to run mfa enroll).");
                     }
                 case "report.access":
                     {

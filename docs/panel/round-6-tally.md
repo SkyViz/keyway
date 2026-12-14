@@ -338,3 +338,29 @@ The proposal and the options:
 - 165 tests with the native provider: one run failed `OpsE2E.O08_SiemExport` with a Windows file-in-use error on the SIEM cursor file. That test passed in 3 of 3 re-runs, so it looks like a flake unrelated to vote 8.
 - e2e 43/43 in dev mode and against the unpacked win-x64 package.
 - A clean package (`dirty: false`); 10/10 checksums OK.
+
+## Vote 9: web roles (admin panel and user panel)
+
+The user asked for role-based access in the web interface. Only admins see the admin pages. Everyone else gets a user panel where they manage only their own two-factor, SSH public keys and devices.
+
+**Design (vote 9):**
+- Q1 A (5/5): one console with role-based views, and a server-side method → minimum role table that denies by default.
+- Q2 a (5/5): admin roles apply only on the 127.0.0.1 console listener. On the API listener everyone is a user.
+- Q3 (4/5): manage SSH keys now. `ssh.requireRegisteredKeys` is off by default.
+- Q4: passed with amendments: step-up codes, session limits, and `mfa.reset` for a lost phone.
+- Arbitration X1 (2/3 for P2): the sign-in link token goes in the URL fragment `/login/once#t=`, is redeemed by POST, and the page names the person and asks them to confirm first.
+
+**9b (review of the built change): fixed.**
+- P1, P2, P5: one global failure counter could lock everyone out. It is now per address.
+- P1: link codes could be guessed. A link is burned after 5 wrong codes.
+- P3: "My access" had no way to ask for access. A Request button was added.
+- P4: the role-table walk missed methods in the helper files. The walk now covers them.
+
+**9c: P3 accepted. P1, P2, P5 and P4 objected.**
+- P1, P2, P5: a shared table that refused new addresses when full brought the lockout back. Each listener now has its own table, a full table stops counting instead of refusing, and alerts are capped at 5 a minute per listener.
+- P4: `method != "x"` checks were missed, so `compliance.export` was not in the table. The pattern now catches them, and `compliance.export` is admin-only.
+
+**9d: P1, P2, P4 and P5 accepted, and P3 had accepted in 9c, so all five seats accept.**
+- P5 noted, and accepted: local processes on the host share the 127.0.0.1 key, so they could hold off break-glass sign-in for a minute. That needs local access, and the `keyway-server` commands remain the fallback.
+
+**Verified:** 171/171 tests with both crypto providers; e2e 46/46. New test `ApiNoiseNeverLocksTheConsole`.

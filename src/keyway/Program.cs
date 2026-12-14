@@ -42,6 +42,9 @@ static class Program
   request RESOURCE --reason TEXT [--minutes N]        just-in-time access request
   approvals                      your access requests
   mfa verify CODE                step-up with the code from your authenticator app
+  account [--console] [--no-open]   sign in to the web app (My account) with this device: opens a one-time link
+  me [devices|ssh|access|requests|sessions|activity]   your own account (same as My account in the web app)
+  me ssh add FILE.pub [--name N] [--code C] | me ssh remove FINGERPRINT | me devices revoke ID
   wake RESOURCE                  send Wake-on-LAN through the site's connector
   ping RESOURCE [--target IP:PORT] [--count 3]   open real sessions (policy-checked, audited) and time them
   netcheck                       can this device reach the control plane and the relays? (no resource is touched)
@@ -180,6 +183,35 @@ Options: --home DIR (default ~/.keyway or KEYWAY_HOME), --verbose";
                             JsonObject p = new JsonObject(); p["code"] = a[2] ?? a[1];
                             c.Call("mfa.verify", p);
                             Console.WriteLine("MFA verified.");
+                            return 0;
+                        }
+                    case "account":   // vote 9: a single-use 60-second sign-in link; the token is in the fragment, so no server or proxy logs it
+                        {
+                            JsonObject r = (JsonObject)c.Call("web.link", null);
+                            string url = r["web"] != null && !a.Has("console") ? (string)r["web"] : (string)r["console"];
+                            if (url == null) throw new UserFacingException("The server has no web address set.", "An admin sets webUrl in server.json, or use the console on the server itself.");
+                            Console.WriteLine("Sign-in link for " + (r["web"] != null && !a.Has("console") ? "the web app" : "the server's console (works only on the server itself)") + ", valid once for " + r["expiresIn"] + " seconds:");
+                            Console.WriteLine("  " + url);
+                            Console.WriteLine("Check that the page names you and this device before you confirm. Never send this link to anyone.");
+                            if (!a.Has("no-open"))
+                                try { System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(OperatingSystem.IsWindows() ? url : OperatingSystem.IsMacOS() ? "open" : "xdg-open"); if (!OperatingSystem.IsWindows()) psi.ArgumentList.Add(url); psi.UseShellExecute = OperatingSystem.IsWindows(); System.Diagnostics.Process.Start(psi); }
+                                catch (Exception) { Console.WriteLine("(Could not open a browser; open the link yourself.)"); }
+                            return 0;
+                        }
+                    case "me":   // vote 9: the same self-service as My account in the web app
+                        {
+                            string sub = a[1], act = a[2];
+                            JsonObject p = new JsonObject();
+                            if (a.Get("code") != null) p["code"] = a.Get("code");
+                            string m;
+                            if (sub == null) m = "me.summary";
+                            else if (sub == "ssh" && act == "add") { m = "me.ssh.add"; p["key"] = File.ReadAllText(a[3] ?? "").Trim(); p["name"] = a.Get("name"); }
+                            else if (sub == "ssh" && act == "remove") { m = "me.ssh.remove"; p["fingerprint"] = a[3]; }
+                            else if (sub == "ssh") m = "me.ssh.list";
+                            else if (sub == "devices" && act == "revoke") { m = "me.devices.revoke"; p["id"] = a[3]; }
+                            else if (sub == "devices" || sub == "access" || sub == "requests" || sub == "sessions" || sub == "activity") m = "me." + sub;
+                            else throw new UserFacingException("Unknown: keyway me " + sub, "Run keyway help");
+                            Cli.Print(c.Call(m, p));
                             return 0;
                         }
                     case "wake":

@@ -76,6 +76,7 @@ namespace Keyway.Server
                 }
                 if (req.Path.StartsWith("/api/v1/") || req.Path == "/openapi.json") return Rest(req);
                 if (req.Path.StartsWith("/b/")) return BrowserAccess(req);
+                if (console != null) return console.Serve(req, "api");   // vote 9: the user panel (never admin roles) on the API listener
                 return HttpResp.Json(404, "{\"error\":\"not found\"}");
             }
             catch (UserFacingException e)

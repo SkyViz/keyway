@@ -100,6 +100,7 @@ namespace Keyway.Server
         {
             public string State, Nonce, Verifier, Tenant, PeerFp, PeerKey, Name, Version;
             public bool Browser; public string BrowserTo, BrowserBind;   // A15
+            public bool WebPanel;   // vote 9: SSO into the web user panel
             public long Created;
             public JsonObject Result;
             public string Error, Hint;
@@ -208,6 +209,7 @@ namespace Keyway.Server
                     Audit.Append(pend.Tenant, user, "oidc.groups", s.GroupsClaim, "missing", O("hint", "the ID token has no '" + s.GroupsClaim + "' claim, so IdP groups give no access; configure the identity provider to send it", "claimsReceived", string.Join(",", claims.Select(kv => kv.Key))));   // names only, never values
                 lock (St.Sync) { if (t.IdpGroups == null) t.IdpGroups = new Dictionary<string, List<string>>(); t.IdpGroups[user] = groups; }
                 if (pend.Browser) return BrowserSignedIn(pend, req, user, groups);
+                if (pend.WebPanel) return WebSignedIn(pend, req, user, groups);
                 Policy pol = PolicyFor(pend.Tenant);
                 long exp = KeyExpiry(pol, s.SessionDays);
                 Node existing = St.NodeByFp(pend.PeerFp);

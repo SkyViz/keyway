@@ -41,7 +41,7 @@ Admin (uses DATA/root.key; the server must be running)        common options: [-
   policy get | policy check FILE | policy set FILE
   audit [list] [--limit N] | audit verify
   approvals [list] | approvals approve ID | approvals deny ID
-  mfa enroll USER
+  mfa enroll USER | mfa reset USER   reset is the lost-phone path (works with the web and SSO down; raises an alert)
   report access RESOURCE
   runbook run NAME [--target *|site:S|node:ID|name:N] | runbook list
   runbook approve BATCH | runbook deny BATCH   four-eyes approval (policy commands.needApproval); not your own request
@@ -394,7 +394,10 @@ Offline tools
                 if (sub == null || sub == "list") method = "approvals.list";
                 else { method = "approvals.decide"; p["id"] = a[2]; p["approve"] = sub == "approve"; }
                 break;
-            case "mfa": method = "mfa.enroll"; p["user"] = a[2]; break;
+            case "mfa":   // `mfa USER` (old form) or `mfa enroll USER`; `mfa reset USER` (vote 9)
+                if (sub == "reset") { method = "mfa.reset"; p["user"] = a[2]; }
+                else { method = "mfa.enroll"; p["user"] = sub == "enroll" ? a[2] : a[1]; }
+                break;
             case "report": method = "report.access"; p["resource"] = a[2]; break;
             case "runbook":
                 if (sub == "run") { method = "runbook.run"; p["name"] = a[2]; p["target"] = a.Get("target", "*"); }

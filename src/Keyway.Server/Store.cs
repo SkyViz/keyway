@@ -72,6 +72,13 @@ namespace Keyway.Server
     public sealed class AnomalyState { public List<string> Prefixes = new List<string>(); public int[] Hours = new int[24]; public int Samples; public List<long> Denials = new List<long>(); public long LastBurstAlert; }
 
     public sealed class MfaSecret { public string TenantId, User, Sealed; public long EnrolledAt, LastCounter; }
+    /// Vote 9: a person's web session (console or API listener). Only the SHA-256 of the cookie is stored, in the shared store, so a
+    /// standby takeover keeps people signed in. NodeId is the device that approved the sign-in (null for SSO and break-glass).
+    public sealed class WebSession { public string Hash, TenantId, User, NodeId, Listener, Via; public long Created, LastSeen; }
+    /// Vote 9: a single-use, 60-second sign-in link made by `keyway account` on an enrolled device. Only the hash is stored.
+    public sealed class WebLink { public string Hash, TenantId, User, NodeId; public long Created; public bool Used; public int BadCodes; }
+    /// Vote 9: an OpenSSH public key a user registered for themselves.
+    public sealed class SshUserKey { public string TenantId, User, Name, Type, Blob, Fingerprint; public int Bits; public long AddedAt; }
 
     public sealed class ApiKey { public string Id, Name, Hash, Scope, CreatedBy; public long CreatedAt, ExpiresAt, LastUsed; public bool Revoked; }
 
@@ -97,6 +104,9 @@ namespace Keyway.Server
         public List<EnrollToken> Tokens = new List<EnrollToken>();
         public List<Approval> Approvals = new List<Approval>();
         public List<MfaSecret> Mfa = new List<MfaSecret>();
+        public List<WebSession> WebSessions = new List<WebSession>();
+        public List<WebLink> WebLinks = new List<WebLink>();
+        public List<SshUserKey> SshKeys = new List<SshUserKey>();
         public List<RunbookRun> Runs = new List<RunbookRun>();
         public Dictionary<string, long> LastUsed = new Dictionary<string, long>();
         public Dictionary<string, long> EligibleSince;           // A22 "tenant|user|rule" -> first seen eligible (null before upgrade)

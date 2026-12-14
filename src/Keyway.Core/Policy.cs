@@ -29,6 +29,8 @@ namespace Keyway.Core
         public PolicyIdentity Identity { get; set; }
         /// F60: scoped admin roles, e.g. "paris-ops": { "who": ["group:ops-paris"], "sites": ["paris"], "can": ["sessions","nodes","runbooks"] }
         public Dictionary<string, PolicyRole> Roles { get; set; }
+        /// Vote 9: { "requireRegisteredKeys": true } makes `keyway ssh` sign only keys the user registered in the user panel.
+        public PolicySshSettings Ssh { get; set; }
 
         public static readonly JsonSerializerOptions Json = MakeOptions();
 
@@ -451,6 +453,7 @@ namespace Keyway.Core
     /// F23: what an SSH certificate issued under this rule may do. extraPrincipals may use {user}, e.g. "{user}-sudo"
     /// for sudo-on-approval (put them on a JIT rule; map the principal to a sudo group on the server).
     public sealed class PolicySsh { public string ForceCommand { get; set; } public bool NoPty { get; set; } public List<string> ExtraPrincipals { get; set; } public string SourceAddress { get; set; } }
+    public sealed class PolicySshSettings { public bool RequireRegisteredKeys { get; set; } }
     public sealed class PolicyDevices
     {
         /// A12: device keys expire this many days after enrollment or re-auth (0 = never).

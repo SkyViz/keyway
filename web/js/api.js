@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // @ts-check  (documentation only until tsc runs in CI)
-// The console's only way to the server: same-origin POST with the X-Keyway header and the SameSite=Strict cookie.
+// The web app's only way to the server: same-origin POST with the X-Keyway header and the SameSite=Strict cookie.
+// The server checks the session's role on every call (vote 9); a refusal comes back as an error like any other.
 "use strict";
 
 export class SignedOut extends Error {}
@@ -21,19 +22,32 @@ async function post(path, body) {
     if (e instanceof DOMException && (e.name === "TimeoutError" || e.name === "AbortError")) throw new Error("The server did not answer within " + TIMEOUT_MS / 1000 + " s");
     throw new Error("Could not reach the server (" + (e instanceof Error ? e.message : String(e)) + ")");
   }
-  if (r.status === 401 && path !== "/api/login") throw new SignedOut("Your console session ended. Sign in again");
+  const signin = path.startsWith("/api/login") || path === "/api/logout";
+  if (r.status === 401 && !signin) throw new SignedOut("Your session ended. Sign in again");
   let j;
-  try { j = await r.json(); } catch (e) { throw new Error("The server sent an answer the console could not read (HTTP " + r.status + ")"); }
-  if (path === "/api/login" || path === "/api/logout") { if (!r.ok) throw new Error(j.error || "Sign-in failed"); return j; }
+  try { j = await r.json(); } catch (e) { throw new Error("The server sent an answer this page could not read (HTTP " + r.status + ")"); }
+  if (signin) { if (!r.ok) throw new Error((j.error || "Sign-in failed") + (j.hint ? ". " + j.hint : "")); return j; }
   if (!j.ok) throw new Error(j.err + (j.hint ? ". " + j.hint : ""));
   return j.r;
 }
 
-/** One admin RPC. @param {string} m @param {object} [p] */
+/** One RPC, checked against the session's role on the server. @param {string} m @param {object} [p] */
 export const rpc = (m, p) => post("/api/rpc", { m, p: p || {} });
-/** @param {string} tenant @param {string} token */
+/** Break-glass sign-in with the console token (console listener only). @param {string} tenant @param {string} token */
 export const login = (tenant, token) => post("/api/login", { tenant, token });
+/** Whose `keyway account` link this is, without using it. @param {string} t */
+export const peekLink = (t) => post("/api/login/peek", { t });
+/** Uses the link. @param {string} t @param {string} code */
+export const redeemLink = (t, code) => post("/api/login/once", { t, code });
 export const logout = () => post("/api/logout");
+
+/** Which listener served this page: "console" (127.0.0.1, admin roles) or "api" (user panel only). */
+export async function listener() {
+  try {
+    const r = await fetch("/api/health", { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return r.ok ? (await r.json()).listener || "console" : "console";
+  } catch (e) { return "console"; }
+}
 
 /** Vote 8: the AGPL-3.0 source offer, readable before sign-in. null when the operator turned it off. */
 export async function sourceInfo() {

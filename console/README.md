@@ -35,8 +35,16 @@ The web admin console is in [`../web/`](../web/). The server serves it from `src
   (`web/js/dom.js`).
 - No `innerHTML`, inline script or style, `on*` attribute or other origin.
 
+**Roles (vote 9):**
+- The pages shown come only from `session.caps`; the server checks every call against its method table
+  (`KeywayServer.WebMethods`, default deny), so hiding a page is never the protection.
+- A `keyway account` link is taken out of the address bar before anything else runs, kept only in memory, and used only
+  after the person confirms the name and device the server reports.
+- One-time secrets (an authenticator secret, a device token) are shown once and cleared at sign-out.
+
 **Behaviour:**
-- The URL hash holds only a view id: never a token, a fingerprint or a user name.
+- The URL hash holds only a view id: never a token, a fingerprint or a user name. The one exception is the
+  `/login/once#t=...` link, which the page removes at once.
 - localStorage holds only the theme choice.
 - Auto-refresh makes one RPC every 10 s at most, rotating through the view's sources, and pauses while the tab is
   hidden. The header shows "updated N s ago", and a failed refresh shows a stale banner.

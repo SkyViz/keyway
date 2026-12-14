@@ -7,7 +7,7 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ATTRS = new Set(["class", "id", "type", "name", "value", "placeholder", "title", "role", "for", "hidden", "disabled",
   "spellcheck", "autocomplete", "rows", "href", "tabindex", "colspan", "open", "datetime", "lang",
-  "aria-label", "aria-hidden", "aria-current", "aria-live", "aria-describedby", "aria-labelledby", "aria-busy", "aria-sort",
+  "aria-label", "aria-hidden", "aria-current", "aria-live", "aria-describedby", "aria-labelledby", "aria-busy", "aria-sort", "inputmode", "maxlength",
   "data-tab", "data-state", "data-kind", "data-seq", "data-theme", "data-col",
   // SVG
   "viewBox", "width", "height", "d", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "points", "fill", "stroke",
@@ -81,6 +81,8 @@ const PATHS = {
   alert: ["M8 2l6.5 11.5h-13z", "M8 6.5v3", "M8 11.5h.01"],
   copy: ["M5.5 5.5h8v8h-8z", "M10.5 5.5v-3h-8v8h3"],
   link: ["M6.5 9.5l3-3", "M7.5 4.5l1-1a2.8 2.8 0 0 1 4 4l-1 1", "M8.5 11.5l-1 1a2.8 2.8 0 0 1-4-4l1-1"],
+  account: ["M8 2.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6z", "M2.5 14c.6-2.8 2.8-4.4 5.5-4.4s4.9 1.6 5.5 4.4"],
+  key: ["M5.5 7a3 3 0 1 1 2.6 3H7v1.5H5.5V13H3v-2.2l2.7-2.7A3 3 0 0 1 5.5 7z", "M9.5 5.5h.01"],
 };
 
 /** @param {keyof typeof PATHS} name @param {string} [label] when given, the icon is announced; otherwise hidden */

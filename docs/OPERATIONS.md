@@ -116,3 +116,51 @@ How the archive is made:
 - Each package gets the archive in `source/`, with a manifest of the commit. The archive is also in `dist/` and listed in `SHA256SUMS`.
 - `package.sh` refuses to run without a git checkout, with untracked files, or when a tracked file looks like a key, a token or local data.
 - The server offers only an archive whose version matches its own. A unit test keeps the client and server version constants equal, since `package.sh` names the archive from one and the server looks for the other. A development build (`bin/`) has none and says so at `/source`.
+
+## Web access and roles (vote 9)
+
+The web app has an admin panel and a user panel. The server decides who sees what, and checks every call; the pages only hide
+what a role can't use.
+
+| Role | Who | Where it applies | What they see |
+|---|---|---|---|
+| Admin | `keyway-server admins set NAME,...` or the policy group `admins` | Console listener (127.0.0.1) only | All admin pages, plus My account and My access |
+| Site admin | A `policy.roles` entry (F60) | Console listener only | Only the pages for their abilities, rows for their sites, and a "Your role" line. Never the policy editor, tokens or audit verify |
+| User | Everyone else, and **everyone on the API listener** | Both listeners | My account (two-factor, SSH keys, devices) and My access (what they can reach and why, requests, live sessions, own activity) |
+
+How people sign in (no passwords are stored):
+- **`keyway account`** on an enrolled device prints and opens a one-time link, valid once for 60 seconds. The token is in the
+  link's `#` part, so it never reaches a server, proxy or access log. The page names the person and the device and signs in only
+  after they confirm (and type a code, if they have two-factor). `--console` makes a link for the server's own console;
+  otherwise the link uses `webUrl` from `server.json` (the https address of the API listener).
+- **Single sign-on** on the API listener, where the tenant has `identity.oidc`.
+- **Break-glass:** the console token still works on the console listener only, for when no admin can sign in with a device.
+  Every use raises an alert. Rotate it with `keyway-server console-token`.
+
+Sessions:
+- Each listener has its own cookie (`kw_console`, `kw_user` or `__Host-kw_user` on HTTPS), because browsers share cookies
+  between ports.
+- Sessions are stored as hashes in the shared store, so a standby takeover keeps people signed in.
+- A session ends after 30 minutes idle or 12 hours, or at once when its device is revoked or its person is deactivated.
+- Every action is audited under the person's name (`maya@web`); break-glass actions as `console-token`.
+- Failed sign-ins count per listener and per address (IPv6 /64): 30 bad links or 10 bad console tokens a minute block that
+  address on that listener for the rest of the minute and raise an alert (at most 5 a minute per listener). Each listener
+  counts in its own table, so junk sent to a public API listener never blocks the console; a full table stops counting new
+  addresses rather than refusing them. A link is burned after 5 wrong two-factor codes.
+
+Remote administration: admin roles never apply on the API listener, even for admins, so no admin surface is ever public.
+To administer from elsewhere, SSH to the server host and use the console there (for example `ssh -L 7480:127.0.0.1:7480`),
+or use the CLI. Anyone who can reach the console port through such a tunnel still has to sign in as a person.
+
+Two-factor and keys:
+- People set up, replace and remove their own authenticator. Removing is refused when a rule uses `require.mfaWithinMinutes`.
+  Adding a device, an SSH key or a new authenticator needs a current code once two-factor is on.
+- **Lost phone:** `keyway-server mfa reset USER` (works with the web and the IdP down) or `mfa.reset` from an admin. It raises
+  an alert; the person then sets up a new authenticator in My account.
+- SSH keys: public keys only, ed25519, ECDSA or RSA of 3072 bits or more, up to 10 per person. With
+  `"ssh": { "requireRegisteredKeys": true }` in the policy, `keyway ssh-cert` signs only registered keys. It is off by default.
+
+| Setting | Where | Default | Meaning |
+|---|---|---|---|
+| `webUrl` | `server.json` | unset | The `https://` address people use for the API listener; `keyway account` builds links with it |
+| `ssh.requireRegisteredKeys` | policy | `false` | Sign only SSH keys the person registered in My account |

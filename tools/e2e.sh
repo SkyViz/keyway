@@ -8,7 +8,7 @@ set -u   # no pipefail: several checks pipe an expected non-zero exit (a refusal
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")   # the expected-count check reads this file after the cd
 cd "$(dirname "$0")/.."
 B=${KW_BASE:-17443}
-CTL=127.0.0.1:$B; RLY=127.0.0.1:$((B+1)); CON=127.0.0.1:$((B+2)); FWD=$((B+47))
+CTL=127.0.0.1:$B; RLY=127.0.0.1:$((B+1)); CON=127.0.0.1:$((B+2)); API=127.0.0.1:$((B+3)); FWD=$((B+47))
 W=$(mktemp -d "${TMPDIR:-/tmp}/keyway-e2e.XXXXXX")
 D=$(cygpath -w "$W" 2>/dev/null || echo "$W")
 wpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf "%s" "$1"; fi; }   # Windows paths for the .NET tools under Git Bash; as-is elsewhere
@@ -25,7 +25,7 @@ step() { echo "== $*"; }
 step "init + serve"
 $KS init --data "$D/srv" --listen $CTL --relay-listen $RLY --console-listen $CON > "$W/init.txt" || { cat "$W/init.txt"; exit 1; }
 grep -q "console token" "$W/init.txt" && ok "server initialized ($(grep 'root key' "$W/init.txt" | awk '{print $4}'))" || bad "server not initialized"
-$KS serve --data "$D/srv" > "$W/server.log" 2>&1 & PIDS+=($!)
+$KS serve --data "$D/srv" --api $API > "$W/server.log" 2>&1 & PIDS+=($!)
 for i in $(seq 50); do curl -s "http://$CON/api/health" >/dev/null && break; sleep 0.2; done
 curl -s "http://$CON/api/health" | grep -q kw-pq-hybrid-v1 && ok "server up, console health reports kw-pq-hybrid-v1" || bad "server not up"
 
@@ -84,6 +84,25 @@ $K enroll --server $CTL --token "$($KS token create --kind user --user alice --d
 $K enroll --server $CTL --token "$($KS token create --kind user --user bob --data "$D/srv" 2>/dev/null)" --name bob-pc --home "$D/bob" >/dev/null && ok "bob enrolled" || bad "failed: bob enrolled"
 $K ls --home "$D/alice" | grep -q "console-http" && ok "alice: ls shows console-http" || bad "failed: alice: ls shows console-http"
 [ "$($K ls --home "$D/bob")" = "Nothing is shared with you yet." ] && ok "bob: ls shows nothing" || bad "failed: bob: ls shows nothing"
+
+step "web roles (vote 9): keyway account links, user panel, admin only on the console"
+# link TOKEN for a device on a listener: `keyway account` prints the link; the token is after #t= (never sent in a URL)
+link() { $K account --console --no-open --home "$D/$1" | grep -o '#t=kwl1\.[A-Za-z0-9_-]*' | sed 's/^#t=//'; }
+wpost() { curl -s -o "$W/wbody" -w "%{http_code}" -c "$W/jar-$1" -b "$W/jar-$1" -H "X-Keyway: 1" -H "Content-Type: application/json" -d "$4" "http://$2$3"; }
+$KS admins set bob --data "$D/srv" >/dev/null
+T=$(link alice)
+[ "$(wpost alice $CON /api/login/peek "{\"t\":\"$T\"}")" = 200 ] && grep -q '"user":"alice"' "$W/wbody" \
+  && [ "$(wpost alice $CON /api/login/once "{\"t\":\"$T\",\"code\":\"\"}")" = 200 ] \
+  && [ "$(wpost alice $CON /api/rpc '{"m":"me.summary"}')" = 200 ] && grep -q '"user":"alice"' "$W/wbody" \
+  && [ "$(wpost alice $CON /api/rpc '{"m":"status"}')" = 403 ] && [ "$(wpost alice $CON /api/rpc '{"m":"nodes.list"}')" = 403 ] \
+  && ok "alice signs in with a keyway account link: My account works, admin calls are 403" || bad "user sign-in or role check ($(cat "$W/wbody"))"
+[ "$(wpost eve $CON /api/login/once "{\"t\":\"$T\",\"code\":\"\"}")" = 401 ] && ok "a sign-in link works once" || bad "link reused"
+T=$(link bob); T2=$(link bob)
+[ "$(wpost bob $CON /api/login/once "{\"t\":\"$T\",\"code\":\"\"}")" = 200 ] && [ "$(wpost bob $CON /api/rpc '{"m":"status"}')" = 200 ] \
+  && [ "$(wpost bobapi $API /api/login/once "{\"t\":\"$T2\",\"code\":\"\"}")" = 200 ] && [ "$(wpost bobapi $API /api/rpc '{"m":"status"}')" = 403 ] \
+  && grep -q '"role":"user"' <(wpost bobapi $API /api/rpc '{"m":"session.caps"}' >/dev/null; cat "$W/wbody") \
+  && ok "admin bob: full admin on the console, only the user panel on the API listener" || bad "admin listener ceiling ($(cat "$W/wbody"))"
+$KS admins set "" --data "$D/srv" >/dev/null
 
 step "tunnel"
 $K open console-http --port $FWD --home "$D/alice" > "$W/alice-open.log" 2>&1 & PIDS+=($!)

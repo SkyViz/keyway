@@ -21,6 +21,7 @@ export default {
   sources: { list: () => rpc("audit.list", { limit: 200 }) },
   /** @param {any} d @param {any} ctx */
   render(d, ctx) {
+    const full = !ctx.caps || ctx.caps.role === "admin";   // vote 9: verifying reads the whole log, so it is for full admins only
     const list = d.list.slice().sort((/** @type {any} */ a, /** @type {any} */ b) => b.seq - a.seq);   // newest first, whatever order the RPC used
     const lastSeq = list.length ? list[0].seq : 0;
     const bad = verdict && !verdict.ok ? badSeq(verdict.problem) : 0;
@@ -46,7 +47,8 @@ export default {
     return [
       section("Hash chain", "Each entry is linked to the one before it and signed by the server key",
         el("div", { class: "chain-box" }, strip,
-          el("div", { class: "chain-foot" }, summary, button(verdict ? "Verify again" : "Verify integrity", verify, { kind: verdict ? "" : "primary" })))),
+          el("div", { class: "chain-foot" }, full ? summary : el("p", { class: "muted" }, "A full admin can verify the whole log"),
+            full ? button(verdict ? "Verify again" : "Verify integrity", verify, { kind: verdict ? "" : "primary" }) : null))),
       section("Entries", "Newest first, the last " + num(list.length), table([
         ["#", (a) => el("span", { class: "mono muted" }, a.seq), "num"],
         ["Time", (a) => whenIso(a.ts), "nowrap"],
