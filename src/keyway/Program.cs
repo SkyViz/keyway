@@ -45,6 +45,8 @@ static class Program
   account [--console] [--no-open]   sign in to the web app (My account) with this device: opens a one-time link
   me [devices|ssh|access|requests|sessions|activity]   your own account (same as My account in the web app)
   me ssh add FILE.pub [--name N] [--code C] | me ssh remove FINGERPRINT | me devices revoke ID
+  me mfa setup [--code C] [--light] | me mfa confirm CODE | me mfa remove --code C
+                                 two-factor: shows a QR code to scan (--code: one from the current app when replacing it)
   wake RESOURCE                  send Wake-on-LAN through the site's connector
   ping RESOURCE [--target IP:PORT] [--count 3]   open real sessions (policy-checked, audited) and time them
   netcheck                       can this device reach the control plane and the relays? (no resource is touched)
@@ -208,6 +210,19 @@ Options: --home DIR (default ~/.keyway or KEYWAY_HOME), --verbose";
                             else if (sub == "ssh" && act == "add") { m = "me.ssh.add"; p["key"] = File.ReadAllText(a[3] ?? "").Trim(); p["name"] = a.Get("name"); }
                             else if (sub == "ssh" && act == "remove") { m = "me.ssh.remove"; p["fingerprint"] = a[3]; }
                             else if (sub == "ssh") m = "me.ssh.list";
+                            else if (sub == "mfa" && act == "setup")
+                            {
+                                JsonNode r = c.Call("me.mfa.begin", p);
+                                Console.WriteLine("Scan this with your authenticator app" + (a.Has("light") ? "" : " (for a light terminal background, add --light)") + ":");
+                                Console.WriteLine();
+                                Console.Write(QrCode.EncodeText((string)r["uri"]).ToTerminal(a.Has("light")));
+                                Console.WriteLine();
+                                Console.WriteLine("Or enter this secret by hand: " + r["secret"]);
+                                Console.WriteLine("Then, within 10 minutes: keyway me mfa confirm CODE   (the code the app shows). Nothing changes until you do.");
+                                return 0;
+                            }
+                            else if (sub == "mfa" && act == "confirm") { m = "me.mfa.confirm"; p["code"] = a[3]; }
+                            else if (sub == "mfa" && act == "remove") m = "me.mfa.remove";
                             else if (sub == "devices" && act == "revoke") { m = "me.devices.revoke"; p["id"] = a[3]; }
                             else if (sub == "devices" || sub == "access" || sub == "requests" || sub == "sessions" || sub == "activity") m = "me." + sub;
                             else throw new UserFacingException("Unknown: keyway me " + sub, "Run keyway help");

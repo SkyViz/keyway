@@ -343,6 +343,84 @@ namespace Keyway.Tests
             }
         }
 
+        static KeywayServer StartAt(string data)
+        {
+            KeywayServer s = new KeywayServer(data);
+            s.Start();
+            return s;
+        }
+
+        static string MeErr(KeywayServer s, string user, string method, string json)
+        {
+            try { s.MeRpc("default", user, null, user + "@test", method, J(json)); }
+            catch (Exception e) { UserFacingException u = e as UserFacingException; return e.Message + (u != null ? " | " + u.Hint : ""); }
+            throw new Exception(method + " should have failed");
+        }
+
+        [Test]
+        public static void TwoFactorSetupSurvivesARestartAndStillEnds()
+        {
+            // Vote 10: the pending setup is in the store (sealed), so a restart between "scan" and "confirm" keeps it.
+            string data = TestDir.New("mfapend");
+            ServerConfig cfg = new ServerConfig();
+            cfg.Listen = "127.0.0.1:0"; cfg.RelayListen = "127.0.0.1:0"; cfg.ConsoleListen = "127.0.0.1:0"; cfg.ApiListen = "127.0.0.1:0";
+            cfg.MonitorSeconds = 3600; cfg.FenceAfterSeconds = 0;
+            KeywayServer.Init(data, cfg);
+            byte[] secret; string b32;
+            using (KeywayServer s = StartAt(data))
+            {
+                JsonObject r = (JsonObject)s.MeRpc("default", "maya", null, "maya@test", "me.mfa.begin", new JsonObject());
+                b32 = (string)r["secret"];
+                secret = Totp.FromBase32(b32);
+                string[] rows = ((JsonArray)r["qr"]).Select(x => (string)x).ToArray();
+                Assert.True(rows.SequenceEqual(QrCode.EncodeText((string)r["uri"]).Rows()), "the QR rows encode the otpauth link");
+                Assert.True(rows.Length >= 21 && rows[0].StartsWith("1111111"), "QR rows look like a symbol");
+            }
+            foreach (string f in Directory.GetFiles(data, "*", SearchOption.AllDirectories))
+                Assert.False(Encoding.ASCII.GetString(File.ReadAllBytes(f)).Contains(b32), "the pending secret is sealed on disk: " + Path.GetFileName(f));
+            using (KeywayServer s = StartAt(data))
+            {
+                for (int i = 0; i < 4; i++) Assert.True(MeErr(s, "maya", "me.mfa.confirm", "{\"code\":\"00000" + i + "\"}").Contains("doesn't match"), "a wrong code is refused");
+                long c = Totp.Counter(Clock.Unix());
+                JsonObject ok = (JsonObject)s.MeRpc("default", "maya", null, "maya@test", "me.mfa.confirm", J("{\"code\":\"" + Totp.Code(secret, c, 6) + "\"}"));
+                Assert.True((bool)ok["ok"], "after a restart, the right code still confirms the setup");
+                Assert.True(MeErr(s, "maya", "me.mfa.confirm", "{\"code\":\"" + Totp.Code(secret, c, 6) + "\"}").Contains("has ended"), "a confirmed setup is gone");
+
+                s.MeRpc("default", "pat", null, "pat@test", "me.mfa.begin", new JsonObject());
+                string last = null;
+                for (int i = 0; i < 5; i++) last = MeErr(s, "pat", "me.mfa.confirm", "{\"code\":\"00000" + i + "\"}");
+                Assert.True(last.Contains("Too many wrong codes") && last.Contains("Delete the Keyway entry"), "5 wrong codes end the setup: " + last);
+                Assert.True(MeErr(s, "pat", "me.mfa.confirm", "{\"code\":\"000000\"}").Contains("has ended"), "an ended setup is gone");
+
+                JsonObject r2 = (JsonObject)s.MeRpc("default", "pat", null, "pat@test", "me.mfa.begin", new JsonObject());
+                byte[] patSecret = Totp.FromBase32((string)r2["secret"]);
+                Func<DateTime> real = Clock.Now;
+                try
+                {
+                    DateTime later = DateTime.UtcNow.AddSeconds(KeywayServer.MfaPendingSeconds + 5);
+                    Clock.Now = delegate { return later; };
+                    string code = Totp.Code(patSecret, Totp.Counter(Clock.Unix()), 6);
+                    Assert.True(MeErr(s, "pat", "me.mfa.confirm", "{\"code\":\"" + code + "\"}").Contains("has ended"), "a setup expires after 10 minutes");
+                }
+                finally { Clock.Now = real; }
+
+                // 10b (P1): an admin enroll after "begin" ends that setup, so it can't replace the secret the admin gave out
+                byte[] leeSecret = Totp.FromBase32((string)((JsonObject)s.MeRpc("default", "lee", null, "lee@test", "me.mfa.begin", new JsonObject()))["secret"]);
+                string adminSecret = (string)s.AdminRpc("default", "test-admin", true, "mfa.enroll", J("{\"user\":\"lee\"}"))["secret"];
+                Assert.True(MeErr(s, "lee", "me.mfa.confirm", "{\"code\":\"" + Totp.Code(leeSecret, Totp.Counter(Clock.Unix()), 6) + "\"}").Contains("has ended"), "an older setup can't replace an admin's enroll");
+                Assert.True(MeErr(s, "lee", "me.mfa.begin", "{\"code\":\"" + Totp.Code(leeSecret, Totp.Counter(Clock.Unix()), 6) + "\"}").Contains("code"), "the abandoned secret isn't accepted as the current one");
+                Assert.True(s.MeRpc("default", "lee", null, "lee@test", "me.mfa.begin", J("{\"code\":\"" + Totp.Code(Totp.FromBase32(adminSecret), Totp.Counter(Clock.Unix()), 6) + "\"}")) != null, "the admin's secret is the one in use");
+
+                // 10b (P5): a reset that only cancels an unfinished setup is saved and audited
+                s.MeRpc("default", "kim", null, "kim@test", "me.mfa.begin", new JsonObject());
+                string reset = null;
+                try { s.AdminRpc("default", "test-admin", true, "mfa.reset", J("{\"user\":\"kim\"}")); } catch (UserFacingException e) { reset = e.Message; }
+                Assert.True(reset != null && reset.Contains("unfinished setup was cancelled"), "reset reports the cancelled setup: " + reset);
+            }
+            using (KeywayServer s = StartAt(data))
+                Assert.True(MeErr(s, "kim", "me.mfa.confirm", "{\"code\":\"000000\"}").Contains("has ended"), "the cancelled setup stays cancelled after a restart");
+        }
+
         [Test]
         public static void TwoFactorStaysWhenThePolicyUsesIt()
         {

@@ -155,6 +155,11 @@ or use the CLI. Anyone who can reach the console port through such a tunnel stil
 Two-factor and keys:
 - People set up, replace and remove their own authenticator. Removing is refused when a rule uses `require.mfaWithinMinutes`.
   Adding a device, an SSH key or a new authenticator needs a current code once two-factor is on.
+- Setup (vote 10): My account shows a QR code to scan, plus the secret for typing by hand. From a device, `keyway me mfa setup`
+  draws the QR code in the terminal (`--light` for a light background), then `keyway me mfa confirm CODE`. A pending setup is
+  sealed in the store, so a restart or standby takeover keeps it. It ends after 10 minutes or 5 wrong codes, when an admin
+  enrolls or resets the person, or when the person turns two-factor off; a setup can never replace a secret that changed
+  after it began. The page then drops the QR code and asks the person to delete the unused entry from their app.
 - **Lost phone:** `keyway-server mfa reset USER` (works with the web and the IdP down) or `mfa.reset` from an admin. It raises
   an alert; the person then sets up a new authenticator in My account.
 - SSH keys: public keys only, ed25519, ECDSA or RSA of 3072 bits or more, up to 10 per person. With

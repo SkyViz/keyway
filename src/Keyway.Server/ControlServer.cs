@@ -1151,7 +1151,7 @@ namespace Keyway.Server
                         MfaSecret ms = new MfaSecret();
                         ms.TenantId = tenant; ms.User = user; ms.EnrolledAt = Clock.Unix();
                         ms.Sealed = Bin.B64Url(SealKey.Seal(mfaSeal.PublicBlob, secret, "mfa/" + tenant + "/" + user));
-                        lock (St.Sync) { St.D.Mfa.RemoveAll(x => x.TenantId == tenant && x.User == user); St.D.Mfa.Add(ms); }
+                        lock (St.Sync) { St.D.Mfa.RemoveAll(x => x.TenantId == tenant && x.User == user); St.D.Mfa.Add(ms); St.D.MfaPending.RemoveAll(x => x.TenantId == tenant && x.User == user); }
                         St.Save();
                         Audit.Append(tenant, actor, "mfa.enroll", user, "ok", null);
                         return O("user", user, "secret", Totp.Base32(secret), "uri", Totp.Uri("Keyway " + t.Name, user, secret),
@@ -1162,10 +1162,15 @@ namespace Keyway.Server
                         // Vote 9 (P5): the lost-phone path. Works with the root key from the CLI even with the web and the IdP down.
                         string user = S(p, "user");
                         if (string.IsNullOrEmpty(user)) throw new UserFacingException("Which user?", "keyway-server mfa reset <user>");
-                        int n; lock (St.Sync) n = St.D.Mfa.RemoveAll(x => x.TenantId == tenant && x.User == user);
-                        if (n == 0) throw new UserFacingException(user + " has no two-factor set up.", "");
-                        St.Save();
-                        Audit.Append(tenant, actor, "mfa.reset", user, "ok", null);
+                        int n, pending;
+                        lock (St.Sync) { n = St.D.Mfa.RemoveAll(x => x.TenantId == tenant && x.User == user); pending = St.D.MfaPending.RemoveAll(x => x.TenantId == tenant && x.User == user); }
+                        if (n + pending > 0) St.Save();   // vote 10b (P5): a cleared pending setup must not come back after a restart
+                        if (n == 0)
+                        {
+                            if (pending > 0) Audit.Append(tenant, actor, "mfa.reset", user, "ok", O("pendingOnly", true));
+                            throw new UserFacingException(user + " has no two-factor set up." + (pending > 0 ? " Their unfinished setup was cancelled." : ""), "");
+                        }
+                        Audit.Append(tenant, actor, "mfa.reset", user, "ok", O("pendingCleared", pending > 0));
                         Alert(tenant, "Two-factor was reset for " + user + " by " + actor + ". They can enroll a new authenticator in My account.", O("user", user, "by", actor));
                         return O("ok", true, "user", user, "note", user + " can now enroll a new authenticator in My account (or ask you to run mfa enroll).");
                     }

@@ -323,6 +323,9 @@
   /* enroll */
   .token-out { display: flex; flex-direction: column; gap: 8px; max-width: 860px; }
   .token-out:empty { display: none; }
+  .qr-box { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .qr-box p { max-width: 32ch; margin: 0; }
+  .qr { width: 200px; height: 200px; border-radius: 8px; flex: none; }
   .token-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--text-2); margin-top: 8px; }
   .token, .cmd { display: block; padding: 12px 14px; border-radius: var(--r-control); background: var(--raised); border: 1px solid var(--line); word-break: break-all; white-space: pre-wrap; color: var(--text); }
 

@@ -72,6 +72,8 @@ namespace Keyway.Server
     public sealed class AnomalyState { public List<string> Prefixes = new List<string>(); public int[] Hours = new int[24]; public int Samples; public List<long> Denials = new List<long>(); public long LastBurstAlert; }
 
     public sealed class MfaSecret { public string TenantId, User, Sealed; public long EnrolledAt, LastCounter; }
+    /// Vote 10: a two-factor setup waiting for its first code; the secret is sealed like an enrolled one. Expires after 10 min.
+    public sealed class MfaPending { public string TenantId, User, Sealed, Replaces; public long Created; public int BadCodes; }
     /// Vote 9: a person's web session (console or API listener). Only the SHA-256 of the cookie is stored, in the shared store, so a
     /// standby takeover keeps people signed in. NodeId is the device that approved the sign-in (null for SSO and break-glass).
     public sealed class WebSession { public string Hash, TenantId, User, NodeId, Listener, Via; public long Created, LastSeen; }
@@ -104,6 +106,7 @@ namespace Keyway.Server
         public List<EnrollToken> Tokens = new List<EnrollToken>();
         public List<Approval> Approvals = new List<Approval>();
         public List<MfaSecret> Mfa = new List<MfaSecret>();
+        public List<MfaPending> MfaPending = new List<MfaPending>();
         public List<WebSession> WebSessions = new List<WebSession>();
         public List<WebLink> WebLinks = new List<WebLink>();
         public List<SshUserKey> SshKeys = new List<SshUserKey>();

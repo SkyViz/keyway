@@ -150,7 +150,11 @@ namespace Keyway.Server
                 resp["ok"] = false; resp["err"] = e.Message; resp["hint"] = e.Hint; resp["forbidden"] = true;
                 return HttpResp.Json(403, resp.ToJsonString());
             }
-            catch (UserFacingException e) { resp["ok"] = false; resp["err"] = e.Message; resp["hint"] = e.Hint; }
+            catch (UserFacingException e)
+            {
+                resp["ok"] = false; resp["err"] = e.Message; resp["hint"] = e.Hint;
+                if (e is KeywayServer.MfaSetupEndedException) resp["setupEnded"] = true;   // vote 10b (P3)
+            }
             return HttpResp.Json(200, resp.ToJsonString());
         }
 

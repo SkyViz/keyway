@@ -364,3 +364,29 @@ The user asked for role-based access in the web interface. Only admins see the a
 - P5 noted, and accepted: local processes on the host share the 127.0.0.1 key, so they could hold off break-glass sign-in for a minute. That needs local access, and the `keyway-server` commands remain the fallback.
 
 **Verified:** 171/171 tests with both crypto providers; e2e 46/46. New test `ApiNoiseNeverLocksTheConsole`.
+
+## Vote 10: what to build next, two-factor setup (option A)
+
+The earlier panel agents could not be resumed, so five fresh seats were seated with the same roles (P1 security, P2 network, P3 product, P4 maintainer, P5 operations).
+
+**Vote 10 (5/5 for A):** finish the vote 9 user panel before starting anything new.
+- (1) A QR code for TOTP setup, from Keyway's own encoder.
+- (2) A pending setup kept sealed in the store, so a restart or standby takeover doesn't lose it.
+- B (a stateless handshake cookie) was judged low value over TCP, where the existing per-address gate already applies. It would also break KWP/1's "negotiates nothing" property.
+- C (visual policy editor) was the most common second choice.
+
+**10b (review of the built change): P2 accepted. P1, P3, P4 and P5 objected. Fixed:**
+- P5 and P1: an admin reset of someone with only a pending setup threw before saving, so the setup came back after a restart. Reset now saves and audits either removal.
+- P1: an open setup could replace a secret an admin enrolled later.
+  - Admin enroll and "turn off" now clear a pending setup.
+  - Confirm checks that both the pending setup and the secret it replaces are unchanged, inside the same lock as the write.
+- P3: a setup that had ended left a dead QR code on screen. The server marks ended setups (`setupEnded`), and the page goes back to "Set up" with "delete the unused entry" advice.
+- P4: the test reader unmasked with the encoder's own formulas. It now has the ISO table 10 conditions written separately, and a test pins every mask against them.
+
+**10c: P1, P3, P4 and P5 accepted, and P2 had accepted in 10b, so all five seats accept.**
+
+**Verified:**
+- 175/175 tests with both crypto providers; e2e 46/46.
+- The QR reader decodes every version 1-40 at full capacity, with all Reed-Solomon syndromes checked.
+- In the browser, the QR code renders in light and dark themes at 375 px, and an ended setup clears.
+- A real phone scan has not been done. This browser has no BarcodeDetector.

@@ -10,6 +10,31 @@ import { when, whenIso, table, section, state, button, guard, notice, confirmDia
 /** One-time secrets (an authenticator secret, a device token) live only here and are cleared on sign-out (vote 9, P1). */
 let shown = /** @type {any} */ (null);
 
+/**
+ * Vote 10: draws the server's QR rows ('1' = dark) as an SVG built with DOM calls only (no markup strings, so it fits the
+ * Trusted Types policy), with the 4-module quiet zone. Dark on white whatever the theme, so phone cameras read it.
+ * @param {string[]} rows
+ */
+function qrSvg(rows) {
+  const NS = "http://www.w3.org/2000/svg", n = rows.length, outer = String(n + 8);
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "-4 -4 " + outer + " " + outer);
+  svg.setAttribute("class", "qr");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "QR code for your authenticator app");
+  svg.setAttribute("shape-rendering", "crispEdges");
+  const bg = document.createElementNS(NS, "rect");
+  bg.setAttribute("x", "-4"); bg.setAttribute("y", "-4"); bg.setAttribute("width", outer); bg.setAttribute("height", outer);
+  bg.setAttribute("fill", "#fff");
+  let d = "";
+  rows.forEach((row, y) => { for (let x = 0; x < row.length; x++) if (row[x] === "1") d += "M" + x + " " + y + "h1v1h-1z"; });
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", d);
+  path.setAttribute("fill", "#000");
+  svg.append(bg, path);
+  return svg;
+}
+
 /** A 6-digit code field. @param {string} [placeholder] */
 const codeInput = (placeholder) => /** @type {HTMLInputElement} */ (el("input", { inputmode: "numeric", autocomplete: "one-time-code", maxlength: 8, placeholder: placeholder || "123456", spellcheck: "false" }));
 
@@ -51,11 +76,17 @@ function twoFactor(me, ctx) {
       p = s;
     }
     const r = await rpc("me.mfa.begin", p);
-    shown = { kind: "mfa", secret: r.secret, uri: r.uri };
+    shown = { kind: "mfa", secret: r.secret, uri: r.uri, qr: r.qr };
     ctx.rerender();
   });
   const confirmNew = (/** @type {HTMLInputElement} */ code) => guard(async () => {
-    const r = await rpc("me.mfa.confirm", { code: code.value.trim() });
+    let r;
+    try { r = await rpc("me.mfa.confirm", { code: code.value.trim() }); }
+    catch (e) {
+      // Vote 10b (P3): the server ended this setup (too many wrong codes, expired, or changed); drop the dead QR code.
+      if (e && /** @type {any} */ (e).setupEnded) { shown = null; ctx.rerender(); }
+      throw e;
+    }
     shown = null; notice(r.replaced ? "New authenticator in use; the old one no longer works" : "Two-factor is on"); ctx.reload();
   });
   const remove = () => guard(async () => {
@@ -68,6 +99,8 @@ function twoFactor(me, ctx) {
   if (shown && shown.kind === "mfa") {
     const code = codeInput();
     return section("Two-factor", "Add this account to your authenticator app, then enter the code it shows. Nothing changes until you do",
+      Array.isArray(shown.qr) && shown.qr.length ? el("div", { class: "qr-box" }, qrSvg(shown.qr),
+        el("p", { class: "muted small" }, "Scan it with your authenticator app. If you can't scan, use the secret below.")) : null,
       el("div", { class: "token-out" },
         el("div", { class: "token-head" }, el("span", {}, "Secret, shown once"), copyButton(shown.secret, "Copy secret")),
         el("code", { class: "token" }, shown.secret),

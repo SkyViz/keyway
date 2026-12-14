@@ -15,8 +15,24 @@ namespace Keyway.Server
     public sealed partial class KeywayServer
     {
         public const int MaxSshKeysPerUser = 10, MfaPendingSeconds = 600;
-        sealed class MfaPending { public string Sealed; public long Created; }
-        readonly Dictionary<string, MfaPending> mfaPending = new Dictionary<string, MfaPending>();
+        /// Vote 10b (P3): the setup is over; the web panel drops the QR code it shows and goes back to "Set up".
+        public sealed class MfaSetupEndedException : UserFacingException { public MfaSetupEndedException(string m, string h) : base(m, h) { } }
+
+        /// Vote 10: a pending setup lives in the store (sealed), so a restart or an HA takeover between the two steps keeps it.
+        MfaPending PendingMfa(string tenant, string user)   // call locked on St.Sync
+        {
+            long now = Clock.Unix();
+            St.D.MfaPending.RemoveAll(x => now - x.Created > MfaPendingSeconds || x.Created > now + 60);
+            return St.D.MfaPending.FirstOrDefault(x => x.TenantId == tenant && x.User == user);
+        }
+
+        /// Vote 10: the otpauth link as QR rows ('1' = dark), drawn by the web panel and the CLI.
+        static JsonArray QrRows(string text)
+        {
+            JsonArray a = new JsonArray();
+            foreach (string r in QrCode.EncodeText(text).Rows()) a.Add(r);
+            return a;
+        }
 
         bool HasMfa(string tenant, string user) { lock (St.Sync) return St.D.Mfa.Any(x => x.TenantId == tenant && x.User == user); }
 
@@ -89,15 +105,20 @@ namespace Keyway.Server
                     {
                         if (HasMfa(tenant, user)) StepUp(tenant, user, p, actor);   // replacing a phone needs a code from the old one
                         byte[] secret = Totp.NewSecret();
-                        MfaPending mp = new MfaPending(); mp.Created = Clock.Unix();
+                        MfaPending mp = new MfaPending(); mp.TenantId = tenant; mp.User = user; mp.Created = Clock.Unix();
                         mp.Sealed = Bin.B64Url(SealKey.Seal(mfaSeal.PublicBlob, secret, "mfa/" + tenant + "/" + user));
-                        lock (mfaPending)
+                        lock (St.Sync)
                         {
-                            foreach (string k in mfaPending.Where(kv => Clock.Unix() - kv.Value.Created > MfaPendingSeconds).Select(kv => kv.Key).ToList()) mfaPending.Remove(k);
-                            mfaPending[tenant + "|" + user] = mp;
+                            PendingMfa(tenant, user);   // drops expired ones
+                            MfaSecret prior = St.D.Mfa.FirstOrDefault(x => x.TenantId == tenant && x.User == user);
+                            mp.Replaces = prior == null ? null : prior.Sealed;   // vote 10b: confirm checks this is still the one in use
+                            St.D.MfaPending.RemoveAll(x => x.TenantId == tenant && x.User == user);
+                            St.D.MfaPending.Add(mp);
                         }
+                        St.Save();
                         Tenant t = St.Tenant(tenant);
-                        JsonObject o = O("secret", Totp.Base32(secret), "uri", Totp.Uri("Keyway " + (t == null ? tenant : t.Name), user, secret), "expiresIn", MfaPendingSeconds,
+                        string uri = Totp.Uri("Keyway " + (t == null ? tenant : t.Name), user, secret);
+                        JsonObject o = O("secret", Totp.Base32(secret), "uri", uri, "qr", QrRows(uri), "expiresIn", MfaPendingSeconds,
                                          "note", "Add it to your authenticator app, then enter the code it shows. Nothing changes until you do.");
                         CryptographicOperations.ZeroMemory(secret);
                         return o;
@@ -105,25 +126,48 @@ namespace Keyway.Server
                 case "me.mfa.confirm":
                     {
                         MfaPending mp;
-                        lock (mfaPending) { if (!mfaPending.TryGetValue(tenant + "|" + user, out mp) || Clock.Unix() - mp.Created > MfaPendingSeconds) mp = null; }
-                        if (mp == null) throw new UserFacingException("Start again: the new authenticator wasn't confirmed within 10 minutes.", "");
+                        lock (St.Sync) mp = PendingMfa(tenant, user);
+                        if (mp == null) throw new MfaSetupEndedException("This setup has ended: it wasn't confirmed within 10 minutes, or it was cancelled.", "Delete the Keyway entry you just added to your authenticator app, then set up two-factor again.");
                         byte[] secret = mfaSeal.Open(Bin.FromB64Url(mp.Sealed), "mfa/" + tenant + "/" + user);
                         long c = Totp.Verify(secret, S(p, "code"), Clock.Unix());
                         CryptographicOperations.ZeroMemory(secret);
                         if (c < 0)
                         {
-                            Audit.Append(tenant, actor, "me.mfa.confirm", user, "denied", null);
+                            bool dropped;
+                            lock (St.Sync)
+                            {
+                                MfaPending cur = PendingMfa(tenant, user);
+                                dropped = cur != null && ++cur.BadCodes >= 5;   // vote 10: 5 wrong codes end the setup
+                                if (dropped) St.D.MfaPending.Remove(cur);
+                            }
+                            St.Save();
+                            Audit.Append(tenant, actor, "me.mfa.confirm", user, "denied", O("setupEnded", dropped));
+                            if (dropped) throw new MfaSetupEndedException("Too many wrong codes, so this setup has ended.", "Delete the Keyway entry you just added to your authenticator app, then set up two-factor again.");
                             throw new UserFacingException("That code doesn't match the new authenticator.", "Check the phone's clock, and use the code for this account.");
                         }
-                        bool replaced;
+                        bool replaced, changed;
                         lock (St.Sync)
                         {
-                            replaced = St.D.Mfa.RemoveAll(x => x.TenantId == tenant && x.User == user) > 0;
-                            MfaSecret ms = new MfaSecret(); ms.TenantId = tenant; ms.User = user; ms.EnrolledAt = Clock.Unix(); ms.Sealed = mp.Sealed; ms.LastCounter = c;
-                            St.D.Mfa.Add(ms);
+                            // Vote 10b (P1): only the setup that was checked, and only if nobody (an admin enroll, a reset, a removal)
+                            // changed two-factor since it began; otherwise an old setup could replace a newer secret.
+                            MfaPending cur = PendingMfa(tenant, user);
+                            MfaSecret now = St.D.Mfa.FirstOrDefault(x => x.TenantId == tenant && x.User == user);
+                            changed = cur == null || cur.Sealed != mp.Sealed || (now == null ? null : now.Sealed) != mp.Replaces;
+                            if (changed) St.D.MfaPending.RemoveAll(x => x.TenantId == tenant && x.User == user);
+                            replaced = changed ? false : St.D.Mfa.RemoveAll(x => x.TenantId == tenant && x.User == user) > 0;
+                            if (!changed)
+                            {
+                                MfaSecret ms = new MfaSecret(); ms.TenantId = tenant; ms.User = user; ms.EnrolledAt = Clock.Unix(); ms.Sealed = mp.Sealed; ms.LastCounter = c;
+                                St.D.Mfa.Add(ms);
+                                St.D.MfaPending.RemoveAll(x => x.TenantId == tenant && x.User == user);
+                            }
                         }
-                        lock (mfaPending) mfaPending.Remove(tenant + "|" + user);
                         St.Save();
+                        if (changed)
+                        {
+                            Audit.Append(tenant, actor, "me.mfa.confirm", user, "denied", O("reason", "two-factor changed since the setup began"));
+                            throw new MfaSetupEndedException("Two-factor was changed for your account while this setup was open, so it has ended.", "Delete the Keyway entry you just added to your authenticator app, then set up two-factor again.");
+                        }
                         Audit.Append(tenant, actor, "me.mfa.enroll", user, "ok", O("replaced", replaced));
                         return O("ok", true, "replaced", replaced);
                     }
@@ -134,7 +178,7 @@ namespace Keyway.Server
                             throw new UserFacingException("Your organization's access rules use two-factor, so it can't be removed.",
                                 "To move to a new phone, choose Replace. If you lost the phone, ask an admin to reset it.");
                         CheckUserTotp(tenant, user, S(p, "code"), actor);
-                        lock (St.Sync) St.D.Mfa.RemoveAll(x => x.TenantId == tenant && x.User == user);
+                        lock (St.Sync) { St.D.Mfa.RemoveAll(x => x.TenantId == tenant && x.User == user); St.D.MfaPending.RemoveAll(x => x.TenantId == tenant && x.User == user); }
                         St.Save();
                         Audit.Append(tenant, actor, "me.mfa.remove", user, "ok", null);
                         return O("ok", true);

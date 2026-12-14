@@ -7,6 +7,9 @@
 export class SignedOut extends Error {}
 const TIMEOUT_MS = 15000;
 
+/** A server message and its hint as one sentence pair, without a doubled full stop. @param {string} msg @param {string} [hint] */
+const withHint = (msg, hint) => !hint ? msg : msg + (/[.!?]$/.test(msg) ? " " : ". ") + hint;
+
 /** @param {string} path @param {object} [body] */
 async function post(path, body) {
   let r;
@@ -26,8 +29,12 @@ async function post(path, body) {
   if (r.status === 401 && !signin) throw new SignedOut("Your session ended. Sign in again");
   let j;
   try { j = await r.json(); } catch (e) { throw new Error("The server sent an answer this page could not read (HTTP " + r.status + ")"); }
-  if (signin) { if (!r.ok) throw new Error((j.error || "Sign-in failed") + (j.hint ? ". " + j.hint : "")); return j; }
-  if (!j.ok) throw new Error(j.err + (j.hint ? ". " + j.hint : ""));
+  if (signin) { if (!r.ok) throw new Error(withHint(j.error || "Sign-in failed", j.hint)); return j; }
+  if (!j.ok) {
+    const err = new Error(withHint(j.err, j.hint));
+    if (j.setupEnded) /** @type {any} */ (err).setupEnded = true;   // vote 10b: a two-factor setup is over
+    throw err;
+  }
   return j.r;
 }
 
