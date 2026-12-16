@@ -54,7 +54,7 @@ traversal / peer-to-peer over UDP, no mobile apps. Those are in list X with thei
 | Browser access without a client | — | ✓ (clientless) | web resources through the server after SSO, header injection | ◐ F32, F29 (RDP/SSH in browser X) |
 | File sending | ✓ Taildrop | — | `keyway send` / `receive` | ◐ F33 (no clipboard policy) |
 | Audit log | ✓ | ✓ | hash-chained, ML-DSA-signed | ✅ F55 |
-| Log streaming to SIEM | ✓ | ✓ | HTTPS and RELP (at-least-once; RELP tested only against a fake collector) and syslog over UDP (best effort), TCP or TLS | ✅ F56 |
+| Log streaming to SIEM | ✓ | ✓ | HTTPS and RELP (at-least-once; RELP tested against a real rsyslog imrelp in CI) and syslog over UDP (best effort), TCP or TLS | ✅ F56 |
 | Anomaly alerts | — | ✓ (some) | new device, new prefix, odd hour, refusal bursts | ✅ F53 |
 | Compliance evidence | ✓ (enterprise) | ✓ | signed evidence bundle | ✅ F58 |
 | **Platforms and operations** | | | | |

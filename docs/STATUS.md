@@ -81,7 +81,7 @@ Platforms: [PLATFORMS.md](PLATFORMS.md). Comparison with Tailscale and Twingate:
 | F53 | Anomaly alerts | ✅ | New device, new address prefix, unusual hour, refusal bursts | IdentityE2E.I10/I10b |
 | F54 | Reproducible signed releases, audits, bounty | ◐ | `release keygen/sign/verify` (ML-DSA-65 + ECDSA P-384 release key; `package.sh` signs SHA256SUMS when `KEYWAY_RELEASE_KEY` is set); deterministic build flags. A second builder has not reproduced the bytes yet; audit and bounty: list X | OpsE2E.O11 |
 | F55 | Central audit log | ✅ | Hash chain + ML-DSA signature per entry | E2E.E17 |
-| F56 | Streaming to your storage or SIEM | ✅ | `siem`: RFC 5424 syslog (UDP, TCP, TLS; octet counting), RELP (`relp://`, `relps://`) and HTTPS JSON batches (token from an environment variable), reading the signed log from a saved cursor. HTTPS and RELP are at-least-once across restarts and outages: a batch waits for a 2xx, and RELP moves the cursor only past messages the collector acknowledged. TCP/TLS syslog can lose the batch in flight if the collector dies (no application-level ack); UDP syslog is best effort (2 KB datagrams). An export that falls behind by `siem.maxLagMinutes` (default 15), or one entry the collector keeps refusing, is alerted and audited. Tested against local fake receivers only; RELP never against a real rsyslog `imrelp` | OpsE2E.O08/O19, RelpTests |
+| F56 | Streaming to your storage or SIEM | ✅ | `siem`: RFC 5424 syslog (UDP, TCP, TLS; octet counting), RELP (`relp://`, `relps://`) and HTTPS JSON batches (token from an environment variable), reading the signed log from a saved cursor. HTTPS and RELP are at-least-once across restarts and outages: a batch waits for a 2xx, and RELP moves the cursor only past messages the collector acknowledged. TCP/TLS syslog can lose the batch in flight if the collector dies (no application-level ack); UDP syslog is best effort (2 KB datagrams). An export that falls behind by `siem.maxLagMinutes` (default 15), or one entry the collector keeps refusing, is alerted and audited. RELP is tested against a real rsyslog 8.2512 `imrelp` in the CI ubuntu job (`relp://` and `relps://`, a collector outage and restart, refused certificates); syslog over UDP/TCP/TLS and HTTPS only against local fake receivers | OpsE2E.O08/O19, RelpTests, tools/relp-interop.sh |
 | F57 | "Who can reach what" reports | ✅ | `report access`, `access explain` | PolicyTests.WhoCanReach, OpsE2E.O09 |
 | F58 | Compliance evidence, data region | ✅ | `compliance export`: policy, people and their access, MFA, devices, API keys, audit-chain check, declared data region (`init --region`), signed by the server key | OpsE2E.O09 |
 | F59 | API, Terraform, CLI, webhooks | ◐ | REST API `/api/v1` with hashed, scoped, expiring API keys and an OpenAPI 3 document; CLI; webhooks; MCP. Terraform provider: list X | OpsE2E.O07 |
@@ -155,8 +155,9 @@ Round 6 ([tally](panel/round-6-tally.md)) built the round-5 follow-ups: HA self-
 deadlines (R2), per-route API key scopes (R3), RELP (R4) and `allowedEmails` (R5). Still open:
 
 - **SSO:** a real test with Google or Entra, with the owner's accounts.
-- **RELP:** an interop test against a real rsyslog `imrelp` (CI ubuntu job or the VM) before F56 claims RELP works
-  with real collectors.
+- ~~**RELP:** an interop test against a real rsyslog `imrelp`~~ Done 2026-12-16: `tools/relp-interop.sh` runs in the CI ubuntu
+  job against rsyslog 8.2512. It found one bug (no RELP `close` when the export moved to another collector, fixed) and two
+  limits now in OPERATIONS.md (relps needs imrelp not to demand a client certificate, and a revocation-checkable certificate).
 - **Console (vote 7):** redesigned on the modern web platform (`console/README.md`). Still to do: run `tsc --noEmit` over the
   `// @ts-check` JSDoc in CI, and an outside accessibility review.
 - **Licenses (R6, vote 8):** the full texts are in `LICENSES/`, and the AGPL section 13 source offer is built (2026-12-13).

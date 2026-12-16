@@ -194,4 +194,4 @@ if [ "$fail" != 0 ]; then
   echo "RELP INTEROP FAILED ($passed passed)"; exit 1
 fi
 [ "$passed" = "$EXPECTED" ] || { echo "RELP INTEROP FAILED: $passed checks ran, $EXPECTED expected"; fail=1; exit 1; }
-echo "RELP INTEROP PASSED: $passed/$EXPECTED checks against $("$RSYSLOGD" -v | head -1 | cut -d, -f1)"
+echo "RELP INTEROP PASSED: $passed/$EXPECTED checks against $("$RSYSLOGD" -v | head -1 | awk "{print \$1, \$2}")"
