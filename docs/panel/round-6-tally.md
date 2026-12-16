@@ -390,3 +390,19 @@ The earlier panel agents could not be resumed, so five fresh seats were seated w
 - The QR reader decodes every version 1-40 at full capacity, with all Reed-Solomon syndromes checked.
 - In the browser, the QR code renders in light and dark themes at 375 px, and an ended setup clears.
 - A real phone scan has not been done. This browser has no BarcodeDetector.
+
+## Vote 11: RELP interop against a real rsyslog (2026-12-16, PR #2)
+
+Owner's choice: the STATUS.md RELP follow-up. `tools/relp-interop.sh` runs in the CI ubuntu job against rsyslog 8.2512
+`imrelp`. It found one bug (no RELP `close` when a policy edit moved the export, fixed with
+`RelpTests.NewTargetEndsTheOldSessionWithClose`) and two relps limits, now in OPERATIONS.md.
+
+| Seat | Vote | Notes acted on |
+|---|---|---|
+| P1 security | ACCEPT | OPERATIONS.md: without a client certificate anyone reaching imrelp can inject lines; firewall it, trust `audit verify` |
+| P2 network | ACCEPT | Graceful close also caps SendTimeout at 2 s; Dispose waits for the export thread before closing |
+| P3 product | ACCEPT | A revocation failure in the alert now points to OPERATIONS.md |
+| P4 maintainer | ACCEPT | Same as P2 (SendTimeout, Dispose race); lock in the new test |
+| P5 operations | ACCEPT | OPERATIONS.md: rsyslog is unpinned, the run log names the version |
+
+Result: 5/5 accepted. Left for later: a Keyway client certificate for relps; closing several tenants' exports in parallel on shutdown.

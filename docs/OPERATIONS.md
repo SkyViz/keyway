@@ -74,7 +74,21 @@ and `keyway-server status` shows how close each limit is, under `margins`.
 - One entry that the collector refuses 3 times in a row is alerted and audited (`siem.poison`). Later entries wait
   behind it, and none is skipped.
 - `relps://` verifies the collector like `tls://` (system trust store and host name), with no plaintext fallback.
-- RELP has been tested only against an in-repo fake collector, not yet against a real rsyslog `imrelp`.
+  Keyway also checks that the collector's certificate is not revoked, and refuses it when it cannot find out
+  (`RevocationStatusUnknown`). A certificate from a private CA therefore needs a CRL distribution point (or OCSP) that
+  the server can reach. This applies to `tls://` too.
+- Keyway sends no client certificate. On rsyslog, load imrelp with the OpenSSL backend and leave `tls.authmode` unset:
+  `module(load="imrelp" tls.tlslib="openssl")`, then `input(type="imrelp" port="2514" tls="on" tls.cacert=...
+  tls.mycert=... tls.myprivkey=...)`. The default GnuTLS backend with a certificate asks for a client certificate and
+  refuses Keyway ("peer did not provide a certificate").
+- Without a client certificate the collector cannot tell who is sending, so anything that reaches its port can add
+  lines that look like Keyway's. Firewall the collector's port to the Keyway server's address, and use the signed
+  audit log (`audit verify`, F55) as the record of truth. A Keyway client certificate for relps is a later item.
+- When a policy edit moves the export to another collector, or the server stops, Keyway ends the idle session with
+  RELP `close` (and a TLS close_notify for `relps://`).
+- Tested against rsyslog `imrelp` in the CI ubuntu job (`tools/relp-interop.sh`): `relp://` and `relps://`,
+  a collector outage and restart with nothing lost, and refused certificates (another name, an untrusted CA). CI
+  installs whatever rsyslog Ubuntu ships (8.2512 on 2026-12-16); the run log names the version each time.
 - `status` → `margins.siem` shows `behindSeconds`, `sent` and `failures`.
 
 ## SSO allow-lists (R5)

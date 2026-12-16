@@ -144,6 +144,35 @@ namespace Keyway.Tests
         }
 
         [Test]
+        public static void NewTargetEndsTheOldSessionWithClose()
+        {
+            // rsyslog imrelp logs a session that just disappears as "session broken" (tools/relp-interop.sh found it):
+            // when the policy moves the export, the idle session to the old collector ends with "close".
+            string dir = TestDir.New("relp-move");
+            List<string> alerts = new List<string>();
+            using (FakeRelp a = new FakeRelp())
+            using (FakeRelp b = new FakeRelp())
+            {
+                string audit = Audit(dir);
+                File.WriteAllText(audit, "");
+                PolicySiem s = new PolicySiem(); s.Syslog = "relp://127.0.0.1:" + a.Port;
+                using (SiemForwarder fw = new SiemForwarder(audit, "default", Path.Combine(dir, "siem.cursor"), delegate { return s; }, delegate (string m) { lock (alerts) alerts.Add(m); }))
+                {
+                    Append(audit, 1, 3, 0); fw.Wake();
+                    WaitFor(delegate { return fw.Offset == new FileInfo(audit).Length; }, "first batch to a", 20);
+                    lock (a) Assert.Equal(0, a.Closes, "the session stays open between batches");
+                    s = new PolicySiem(); s.Syslog = "relp://127.0.0.1:" + b.Port;
+                    Append(audit, 4, 5, 0); fw.Wake();
+                    WaitFor(delegate { return fw.Offset == new FileInfo(audit).Length; }, "second batch to b", 20);
+                    lock (a) Assert.Equal(1, a.Closes, "the old collector got close");
+                    lock (b) Assert.Equal("4,5", string.Join(",", b.Got), "the new collector got the rest");
+                    lock (b) Assert.Equal(0, b.Closes, "the new session is still open");
+                }
+                lock (b) Assert.Equal(1, b.Closes, "shutdown ends it with close too");
+            }
+        }
+
+        [Test]
         public static void RefusedMessageHoldsTheCursorAndAlerts()
         {
             string dir = TestDir.New("relp2");

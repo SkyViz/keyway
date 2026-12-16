@@ -119,8 +119,11 @@ namespace Keyway.Tests
             TcpClient c1 = new TcpClient(), c2 = new TcpClient(), c3 = new TcpClient();
             c1.Connect(IPAddress.Loopback, port); c2.Connect(IPAddress.Loopback, port);
             Thread.Sleep(200);
-            c3.Connect(IPAddress.Loopback, port);
-            Assert.True(ClosedSoon(c3, 1000), "third handshake from the same address closed at once");
+            // The gate may reset the third connection before Connect returns (seen on the Linux CI runner): that is the
+            // same refusal, only earlier, so it counts as closed at once.
+            bool resetDuringConnect = false;
+            try { c3.Connect(IPAddress.Loopback, port); } catch (SocketException) { resetDuringConnect = true; }
+            Assert.True(resetDuringConnect || ClosedSoon(c3, 1000), "third handshake from the same address closed at once");
             DateTime start = DateTime.UtcNow;
             Assert.True(ClosedSoon(c1, 3000), "idle (slow-loris) connection closed by the deadline");
             Assert.True((DateTime.UtcNow - start).TotalMilliseconds < 2500, "closed near the 600 ms deadline");

@@ -223,11 +223,20 @@ namespace Keyway.Tests
                 Assert.True(audit.Any(a => (string)a["action"] == "web.signin" && (string)a["actor"] == "maya@web"), "sign-in audited under the person");
 
                 // 9b (P1, P2, P5): junk on the API listener blocks that address there, never the console
-                using (Browser junk = new Browser())
+                // The limiter counts per calendar minute; these 31 requests take ~4 s, so hold the clock mid-minute or a
+                // minute boundary in between resets the count (flaked on the Windows CI run of PR #2: 410, not 403).
+                Func<DateTime> realClock = Clock.Now;
+                DateTime now = DateTime.UtcNow, midMinute = now.AddSeconds(30 - now.Second);
+                Clock.Now = delegate { return midMinute; };
+                try
                 {
-                    for (int i = 0; i < 30; i++) { System.Threading.Thread.Sleep(120); junk.Post(api, "/api/login/peek", "{\"t\":\"kwl1.junk" + i + "\"}"); }   // under the A19 connection gate (10/s)
-                    Assert.Equal(403, (int)junk.Post(api, "/api/login/peek", "{\"t\":\"kwl1.more\"}").StatusCode, "the API listener stops that address after 30 failures");
+                    using (Browser junk = new Browser())
+                    {
+                        for (int i = 0; i < 30; i++) { System.Threading.Thread.Sleep(120); junk.Post(api, "/api/login/peek", "{\"t\":\"kwl1.junk" + i + "\"}"); }   // under the A19 connection gate (10/s)
+                        Assert.Equal(403, (int)junk.Post(api, "/api/login/peek", "{\"t\":\"kwl1.more\"}").StatusCode, "the API listener stops that address after 30 failures");
+                    }
                 }
+                finally { Clock.Now = realClock; }
                 Assert.True(r.Srv.Audit.Tail("default", 200).Any(a => (string)a["action"] == "alert" && a["details"]["text"].ToString().Contains("Too many failed web sign-ins")), "the lockout raised one alert");
                 Assert.Equal(200, maya.Status(con, "me.summary"), "the console still works for everyone");
                 using (Browser fresh = new Browser()) SignIn(fresh, con, r.Pat, null, "pat");   // a new link sign-in on the console still works

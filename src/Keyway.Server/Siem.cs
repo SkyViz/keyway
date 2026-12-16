@@ -7,7 +7,7 @@
 // R4 (panel round 6): relp:// and relps:// (RELP, as rsyslog imrelp speaks it). Each message is acknowledged by the
 // collector; the cursor moves only past the contiguous acknowledged prefix, so a crash, a refusal or a dropped connection
 // resends from the first unacknowledged entry (at-least-once). relps verifies the collector like tls://; no plaintext fallback.
-// Tested against an in-repo fake RELP server; not yet against a real rsyslog imrelp.
+// Tested against an in-repo fake RELP server (RelpTests) and a real rsyslog imrelp (tools/relp-interop.sh, CI ubuntu job).
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -32,6 +32,7 @@ namespace Keyway.Server
         readonly Func<PolicySiem> settings;
         readonly Action<string> alert;
         readonly HttpClient http = new HttpClient();
+        readonly Thread worker;
         readonly object wake = new object();
         volatile bool stop, pending;
         long offset;
@@ -51,7 +52,7 @@ namespace Keyway.Server
             long saved;
             if (File.Exists(cursorPath) && long.TryParse(File.ReadAllText(cursorPath).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out saved)) offset = saved;
             else { offset = File.Exists(auditPath) ? new FileInfo(auditPath).Length : 0; SaveCursor(); }
-            Thread t = new Thread(Loop); t.IsBackground = true; t.Name = "kw-siem-" + tenant; t.Start();
+            worker = new Thread(Loop); worker.IsBackground = true; worker.Name = "kw-siem-" + tenant; worker.Start();
         }
 
         public void Wake() { lock (wake) { pending = true; Monitor.Pulse(wake); } }
@@ -145,7 +146,9 @@ namespace Keyway.Server
                         Interlocked.Increment(ref Failures);
                         Log.Debug("siem: " + ex.Message);
                         Close();
-                        if (Failures % 20 == 1) alert("SIEM export failing (entries wait in the audit log): " + ex.GetBaseException().Message);
+                        string why = ex.GetBaseException().Message;
+                        if (why.Contains("Revocation")) why += " (the collector's certificate must name a CRL or OCSP responder this server can reach; see OPERATIONS.md, SIEM export)";
+                        if (Failures % 20 == 1) alert("SIEM export failing (entries wait in the audit log): " + why);
                         for (int i = 0; i < backoff * 10 && !stop; i++) Thread.Sleep(100);
                         backoff = Math.Min(backoff * 2, 30);
                         break;
@@ -279,7 +282,7 @@ namespace Keyway.Server
             int acked = 0;
             try
             {
-                if (relp == null || relpTo != s.Syslog) { RelpClose(); RelpConnect(s.Syslog); }
+                if (relp == null || relpTo != s.Syslog) { RelpClose(relp != null); RelpConnect(s.Syslog); }   // a new target: end the idle session cleanly
                 Queue<int> inFlight = new Queue<int>();
                 int next = 0;
                 while (acked < batch.Count)
@@ -299,7 +302,7 @@ namespace Keyway.Server
                     poisonAt = -1; poisonCount = 0; poisonAlerted = false;
                 }
             }
-            catch (Exception e) { err = e.GetBaseException().Message; RelpClose(); }
+            catch (Exception e) { err = e.GetBaseException().Message; RelpClose(false); }   // state unknown: just drop it
             return acked;
         }
 
@@ -327,13 +330,17 @@ namespace Keyway.Server
             }
         }
 
-        void RelpClose()
+        /// graceful: the session is idle and healthy (shutdown, or the policy moved the export to another collector), so
+        /// end it the RELP way ("close", then its rsp) and, for relps, with a TLS close_notify. rsyslog's imrelp logs a
+        /// session that just disappears as an error ("session broken"; found by tools/relp-interop.sh).
+        void RelpClose(bool graceful)
         {
             Stream st = relp;
-            if (st != null && stop)
+            if (st != null && graceful)
             {
-                // A clean end of session on shutdown: "close", then wait briefly for its rsp.
-                try { relpTcp.ReceiveTimeout = 2000; RelpSend("close", ""); relp.Flush(); string d; RelpReadRsp(out d); } catch (Exception) { }
+                try { relpTcp.ReceiveTimeout = 2000; relpTcp.SendTimeout = 2000; RelpSend("close", ""); relp.Flush(); string d; RelpReadRsp(out d); } catch (Exception) { }
+                SslStream ssl = st as SslStream;
+                if (ssl != null) try { ssl.ShutdownAsync().Wait(2000); } catch (Exception) { }
             }
             try { if (st != null) st.Dispose(); } catch (Exception) { }
             try { if (relpTcp != null) relpTcp.Dispose(); } catch (Exception) { }
@@ -366,7 +373,14 @@ namespace Keyway.Server
             stream = null; tcp = null; udp = null; connectedTo = null;
         }
 
-        public void Dispose() { stop = true; Wake(); RelpClose(); Close(); http.Dispose(); }
+        /// The export thread owns the RELP stream: wait for it to stop before closing, so "close" never shares the stream
+        /// with a batch in flight. If it does not stop in time (stuck in network I/O), the session is just dropped.
+        public void Dispose()
+        {
+            stop = true; Wake();
+            bool idle = Thread.CurrentThread == worker || worker.Join(3000);
+            RelpClose(idle); Close(); http.Dispose();
+        }
     }
 
     public sealed partial class KeywayServer

@@ -331,7 +331,10 @@ namespace Keyway.Tests
                 long stuck = fw.Offset;
                 SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"https\": \"http://127.0.0.1:" + collector.Port + "/in\", \"tokenEnv\": \"KW_TEST_SIEM_TOKEN\" }");
                 WaitFor(delegate { lock (posted) return posted.Any(x => x.Contains("while-down")); }, "entries from the outage delivered");
-                Assert.True(fw.Offset > stuck && File.ReadAllText(Path.Combine(data, "siem-default.cursor")).Trim() == fw.Offset.ToString(), "cursor saved after delivery");
+                // The collector sees the batch before the forwarder moves and saves its cursor (only after the POST
+                // returns), so wait for that too instead of checking at once (flaked on the Windows no-SDK run, PR #2).
+                string cursorFile = Path.Combine(data, "siem-default.cursor");
+                WaitFor(delegate { return fw.Offset > stuck && File.ReadAllText(cursorFile).Trim() == fw.Offset.ToString(); }, "cursor saved after delivery");
             }
             finally { SetPolicy(Window(-1, 1), null); collector.Dispose(); udp.Dispose(); Environment.SetEnvironmentVariable("KW_TEST_SIEM_TOKEN", null); }
         }
