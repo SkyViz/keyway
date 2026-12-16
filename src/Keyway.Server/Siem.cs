@@ -406,17 +406,17 @@ namespace Keyway.Server
             return late;
         }
 
-        /// Which environment variables a tenant's siem.tokenEnv may name (panel vote 12, P1). Without a limit a tenant admin
-        /// could name any server variable (another tenant's token, a cloud key) and have it sent to a collector they choose.
-        /// Tenant ids are [a-z0-9-] (ControlServer.CreateTenant), so upper-casing and '-' to '_' cannot make two tenants
-        /// share a prefix. The default tenant also keeps the plain KEYWAY_SIEM_TOKEN the docs used before.
-        public static string TokenEnvPrefix(string tenant) { return "KEYWAY_SIEM_" + tenant.ToUpperInvariant().Replace('-', '_') + "_"; }
+        /// The one environment variable a tenant's siem.tokenEnv may name (panel vote 12, P1): KEYWAY_SIEM_<ORG>_TOKEN, the
+        /// tenant id upper-cased with '-' as '_'. Without a limit a tenant admin could name any server variable (another
+        /// tenant's token, a cloud key) and have it sent to a collector they choose. An exact name, not a prefix: with a
+        /// prefix, "acme" could read "acme-eu"'s KEYWAY_SIEM_ACME_EU_TOKEN (vote 14). Tenant ids are [a-z0-9-]
+        /// (ControlServer.CreateTenant), so the mapping is one-to-one. The default tenant may also use KEYWAY_SIEM_TOKEN,
+        /// the name the docs used before; no tenant id maps to it.
+        public static string TokenEnvFor(string tenant) { return "KEYWAY_SIEM_" + tenant.ToUpperInvariant().Replace('-', '_') + "_TOKEN"; }
         public static bool TokenEnvAllowed(string tenant, string name)
         {
             if (string.IsNullOrEmpty(tenant) || string.IsNullOrEmpty(name)) return false;
-            if (tenant == "default" && name == "KEYWAY_SIEM_TOKEN") return true;
-            string p = TokenEnvPrefix(tenant);
-            return name.Length > p.Length && name.StartsWith(p, StringComparison.Ordinal);
+            return name == TokenEnvFor(tenant) || (tenant == "default" && name == "KEYWAY_SIEM_TOKEN");
         }
 
         void SendHttps(PolicySiem s, List<JsonObject> batch)
@@ -427,7 +427,7 @@ namespace Keyway.Server
             m.Content = new StringContent(a.ToJsonString(), Encoding.UTF8, "application/json");
             if (s.TokenEnv != null)
             {
-                if (!TokenEnvAllowed(tenant, s.TokenEnv)) throw new InvalidOperationException("siem.tokenEnv " + s.TokenEnv + " is not one this tenant may use: it must start with " + TokenEnvPrefix(tenant));
+                if (!TokenEnvAllowed(tenant, s.TokenEnv)) throw new InvalidOperationException("siem.tokenEnv " + s.TokenEnv + " is not one this tenant may use: it must be " + TokenEnvFor(tenant));
                 string tok = Environment.GetEnvironmentVariable(s.TokenEnv);
                 if (string.IsNullOrEmpty(tok)) throw new InvalidOperationException("environment variable " + s.TokenEnv + " (siem.tokenEnv) is not set on the server");
                 m.Headers.TryAddWithoutValidation("Authorization", "Bearer " + tok);

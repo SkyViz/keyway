@@ -411,7 +411,7 @@ Result: 5/5 accepted. Left for later: a Keyway client certificate for relps; clo
 
 ACCEPT 5/5 (P1-P5; fresh panel agents, same five roles). Acted on before merge:
 - **P1 (found a separate bug, fixed here):** `siem.tokenEnv` could name any server environment variable. It is now limited
-  to `KEYWAY_SIEM_<ORG>_` (the default organization may also use `KEYWAY_SIEM_TOKEN`), checked at `policy set` and before
+  to exactly `KEYWAY_SIEM_<ORG>_TOKEN` (a prefix was not enough, vote 14; the default organization may also use `KEYWAY_SIEM_TOKEN`), checked at `policy set` and before
   each send. The tsc step runs with npm install scripts off.
 - **P2, P4, P5:** the comment names EnsureSiem (the method that checks `stop`). The deadline drops to 10 s so a server stop
   fits the 20 s service limit, and a forwarder still closing after it is logged. The side-by-side dispose is now a helper
