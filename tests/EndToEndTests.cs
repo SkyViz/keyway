@@ -112,6 +112,25 @@ namespace Keyway.Tests
             }
         }
 
+        // Every client in this suite connects from 127.0.0.1. On the Linux CI runner the tests open relay and control
+        // connections faster than the gate's default of 10 new connections/s per address (burst 20), and the relay
+        // refused one mid-test (run 49839954914: E26, E27). Only the rate is raised for this suite's server and
+        // connector; the per-address cap on handshakes in progress stays at its default, so E18 still tests the gate
+        // on the real control listener. The rate itself is tested in GateTests.
+        static void WithFastGate(Action a)
+        {
+            string savedRate = Environment.GetEnvironmentVariable("KEYWAY_GATE_RATE");
+            string savedBurst = Environment.GetEnvironmentVariable("KEYWAY_GATE_BURST");
+            Environment.SetEnvironmentVariable("KEYWAY_GATE_RATE", "1000");
+            Environment.SetEnvironmentVariable("KEYWAY_GATE_BURST", "1000");
+            try { a(); }
+            finally
+            {
+                Environment.SetEnvironmentVariable("KEYWAY_GATE_RATE", savedRate);
+                Environment.SetEnvironmentVariable("KEYWAY_GATE_BURST", savedBurst);
+            }
+        }
+
         [Test]
         public static void E01_ServerInitAndStart()
         {
@@ -124,8 +143,7 @@ namespace Keyway.Tests
             Assert.True(consoleToken.StartsWith("kwc1."), "console token issued");
             Assert.False(File.ReadAllText(Path.Combine(data, "store.json")).Contains(consoleToken), "console token not stored in clear");
             Environment.SetEnvironmentVariable("KEYWAY_WEB", Path.Combine(PolicyTests.Root(), "web"));
-            srv = new KeywayServer(data);
-            srv.Start();
+            WithFastGate(delegate { srv = new KeywayServer(data); srv.Start(); });
             // ports were 0: rewrite the config the clients see
             Assert.True(srv.ControlPort > 0 && srv.RelayPort > 0 && srv.ConsolePort > 0, "listening on loopback");
             SetPolicy(false, "any");
@@ -136,7 +154,7 @@ namespace Keyway.Tests
         {
             string server = "127.0.0.1:" + srv.ControlPort;
             connHome = NodeHome.Enroll(TestDir.New("conn"), server, Token("connector", null, "office"), "connector", "office-gw");
-            connector = new Connector(connHome);
+            WithFastGate(delegate { connector = new Connector(connHome); });
             connector.DirectListen = "127.0.0.1:0";
             connector.AllowTargets = new List<string> { "*", "cidr:127.0.0.1/32:" + echoPort };   // T1: loopback only when named exactly
             connector.HeartbeatSeconds = 2;
