@@ -446,8 +446,8 @@ notes the build must follow:
 
 ## Vote 14: final review of the vote-13 build (2026-12-16)
 
-ACCEPT 4/5 (P2, P3, P4, P5). P1 voted REJECT until its MUST was fixed; the fix (exact `KEYWAY_SIEM_<ORG>_TOKEN`, on
-PR #3) is in, which was P1's stated condition. All five set the same condition: merge only after CI passes with the
+ACCEPT 5/5. P1 first voted REJECT until its MUST was fixed, then ACCEPT once the fix (exact `KEYWAY_SIEM_<ORG>_TOKEN`, on
+PR #3) was pushed and checked. All five set the same condition: merge only after CI passes with the
 real-rsyslog fingerprint checks. Acted on:
 - **P1:** `tokenEnv` must be the exact name, not a prefix: organization `acme` could read `acme-eu`'s token. The
   exported key bytes are wiped.
