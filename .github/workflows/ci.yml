@@ -44,12 +44,21 @@ jobs:
         run: KEYWAY_CRYPTO=bc dotnet bin/keyway-tests.dll
       - name: process-level e2e
         run: tools/e2e.sh 2>&1 | tee e2e.log
+      - name: RELP interop with a real rsyslog imrelp
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends rsyslog rsyslog-relp
+          # Ubuntu's AppArmor profile limits rsyslogd to its own config and /var/log; the check runs it from a temp folder.
+          if [ -e /etc/apparmor.d/usr.sbin.rsyslogd ]; then sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.rsyslogd || true; fi
+          tools/relp-interop.sh 2>&1 | tee relp.log
       - name: logs on failure (stdout only; never the work folders, which hold generated keys)
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: logs-ubuntu
-          path: e2e.log
+          path: |
+            e2e.log
+            relp.log
           retention-days: 7
   windows:
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
