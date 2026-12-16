@@ -161,7 +161,7 @@ deadlines (R2), per-route API key scopes (R3), RELP (R4) and `allowedEmails` (R5
   `// @ts-check` JSDoc in CI, and an outside accessibility review.
 - **Licenses (R6, vote 8):** the full texts are in `LICENSES/`, and the AGPL section 13 source offer is built (2026-12-13).
   A public download of the source depends on the owner's decision to publish the repository.
-- **CI (R7):** the workflow is ready in `ci/` and inactive until the owner agrees to the Actions minutes.
+- **CI (R7):** on since 2026-12-15 (`.github/workflows/ci.yml`): Ubuntu on every push to main, Windows on pull requests and by hand. Dependabot (`ci/dependabot.yml`) is still off.
 - **HA across machines:** the lock is per data folder; a second machine needs storage with working locks.
 
 ## Real-system test: Ubuntu Server 24.04.5 VM (2026-12-12)

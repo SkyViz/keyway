@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-# Keyway CI (panel round 6, R7). NOT ACTIVE: this file sits outside .github/workflows/ until the owner agrees to
-# spend Actions minutes (round-6 arbitration C2.2). To turn it on:
-#   git mv ci/github-actions-ci.yml .github/workflows/ci.yml && git mv ci/dependabot.yml .github/dependabot.yml
-# Pushing a workflow needs a token with the `workflow` scope (gh auth refresh -s workflow).
+# Keyway CI (panel round 6, R7). Turned on by the owner on 2026-12-15. ci/dependabot.yml stays inactive: move it to
+# .github/dependabot.yml to get update pull requests (each one runs this workflow, Windows job included).
 # Action SHAs were resolved from their release tags with the GitHub API on 2026-12-13 (`gh api repos/OWNER/REPO/commits/TAG`);
-# check them again before turning this on.
+# re-checked against their tags on 2026-12-15.
 # Cost on a private repo (2,000 free minutes a month): the ubuntu job, about 6 minutes, runs on every push to main
 # and on pull requests. The Windows job runs only on pull requests and when started by hand (Actions > ci > Run
 # workflow); Windows minutes bill at 2x, so a pull request costs about 6 + 2 x 10 = 26 minutes. A direct push to
