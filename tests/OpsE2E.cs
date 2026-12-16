@@ -62,6 +62,7 @@ namespace Keyway.Tests
         static JsonNode AdminAs(string actor, string m, JsonObject p) { return srv.AdminRpc("default", actor, true, m, p ?? new JsonObject()); }
         static JsonObject J(string s) { return (JsonObject)JsonNode.Parse(s); }
         static void WaitFor(Func<bool> c, string what) { for (int i = 0; i < 200; i++) { if (c()) return; Thread.Sleep(50); } throw new Exception("timed out waiting for " + what); }
+        static void WaitFor(Func<bool> c, string what, int seconds) { for (int i = 0; i < seconds * 20; i++) { if (c()) return; Thread.Sleep(50); } throw new Exception("timed out waiting for " + what); }
         static JsonObject Run(string id) { return (JsonObject)((JsonArray)Admin("runbook.list", null)).First(x => (string)x["id"] == id); }
         static string Status(string id) { return (string)Run(id)["status"]; }
 
@@ -506,13 +507,13 @@ namespace Keyway.Tests
             WaitFor(delegate { return (string)Run(id)["status"] != "lost"; }, "late result");
 
             // R2 (P3): a hung step that the agent keeps reporting is killed at its cap (agent.json stepTimeoutSeconds,
-            // default 4 h; 2 s here) and reported as timed out, with a real process.
+            // default 4 h; 6 s here) and reported as timed out, with a real process.
             Agent.ProcessRunner fake = Agent.Runner; int oldCap = Agent.DefaultStepSeconds;
             Runbook sleepy = new Runbook(); sleepy.Args = new List<string>();
             if (Os.Family == "windows") { sleepy.File = "ping"; sleepy.Args.Add("-n"); sleepy.Args.Add("60"); sleepy.Args.Add("127.0.0.1"); }
             else { sleepy.File = "sleep"; sleepy.Args.Add("60"); }
             a2.Config.Runbooks["sleepy"] = sleepy;
-            Agent.Runner = oldRunner; Agent.DefaultStepSeconds = 2;
+            Agent.Runner = oldRunner; Agent.DefaultStepSeconds = 6;   // room for a slow runner to see it running first
             try
             {
                 JsonArray r2 = (JsonArray)Admin("runbook.run", J("{\"name\":\"sleepy\",\"target\":\"name:web-2\"}"));
@@ -520,7 +521,7 @@ namespace Keyway.Tests
                 Thread.Sleep(300);
                 a2.HeartbeatNow();
                 Assert.Equal("sent", Status(id2), "reported running");
-                WaitFor(delegate { return Status(id2) != "sent"; }, "the step cap ends the hung step");
+                WaitFor(delegate { return Status(id2) != "sent"; }, "the step cap ends the hung step", 30);
                 Assert.Equal("timeout", Status(id2), "killed at the cap and reported, not left running");
                 Assert.True(Audited("runbook.result", "timeout"), "audited");
             }

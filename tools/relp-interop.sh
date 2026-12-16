@@ -192,7 +192,7 @@ PEER=$($KS siem client-cert --data "$W/srv" 2>&1 | grep -o 'tls.permittedPeer=\[
 OTHER="tls.permittedPeer=[\"SHA1:$(openssl x509 -in "$W/pki/good.pem" -noout -fingerprint -sha1 | cut -d= -f2)\"]"
 SHA256="tls.permittedPeer=[\"SHA256:$(openssl x509 -in "$W/srv/tenants/default/siem-client.pem" -noout -fingerprint -sha256 | cut -d= -f2)\"]"
 mkdir -p "$W/rs2" "$W/rs3"
-rsconf() # FILE WORKDIR LIB GOODPORT GOODPEER BADPORT BADPEER TAG
+rsconf() # FILE WORKDIR LIB GOODPORT GOODPEER BADPORT BADPEER TAG [CACERT]
 {
   { printf 'global(workDirectory="%s")\n' "$2"
     [ "$3" = gnutls ] && echo 'module(load="imrelp")' || echo 'module(load="imrelp" tls.tlslib="openssl")'
@@ -202,7 +202,7 @@ rsconf() # FILE WORKDIR LIB GOODPORT GOODPEER BADPORT BADPEER TAG
     for p in "$4|$5|good" "$6|$7|bad"; do
       IFS='|' read -r port peer rs <<< "$p"
       printf 'input(type="imrelp" address="127.0.0.1" port="%s" ruleset="%s" tls="on" tls.authmode="fingerprint" %s\n' "$port" "$rs" "$peer"
-      printf '      tls.cacert="%s/pki/test-ca.pem" tls.mycert="%s/pki/good.pem" tls.myprivkey="%s/pki/good.key")\n' "$W" "$W" "$W"
+      printf '      tls.cacert="%s" tls.mycert="%s/pki/good.pem" tls.myprivkey="%s/pki/good.key")\n' "${9:-$W/pki/test-ca.pem}" "$W" "$W"
     done; } > "$1"
 }
 RPID2=""; RPID3=""
@@ -214,7 +214,11 @@ start_rs() # CONF LOG PIDFILE PORT -> echoes the pid
 }
 P_FP=$((R+6)); P_FPBAD=$((R+7)); P_OFP=$((R+8)); P_O256=$((R+9))
 rsconf "$W/rs2.conf" "$W/rs2" gnutls $P_FP "$PEER" $P_FPBAD "$OTHER" fp
-rsconf "$W/rs3.conf" "$W/rs3" openssl $P_OFP "$PEER" $P_O256 "$SHA256" ofp
+# librelp's OpenSSL code checks the chain even in fingerprint mode and refuses a self-signed peer ("err 18"), so the
+# OpenSSL collector also lists Keyway's certificate in its CA file (what OPERATIONS.md says to do). GnuTLS needs no such step.
+{ cat "$W/pki/test-ca.pem"; $KS siem client-cert --pem --data "$W/srv"; } > "$W/pki/ofp-ca.pem"
+grep -q "BEGIN CERTIFICATE" "$W/pki/ofp-ca.pem" && [ "$(grep -c "BEGIN CERTIFICATE" "$W/pki/ofp-ca.pem")" = 2 ] && ok "siem client-cert --pem printed only the certificate, appended to the OpenSSL collector's CA file" || bad "failed: --pem output"
+rsconf "$W/rs3.conf" "$W/rs3" openssl $P_OFP "$PEER" $P_O256 "$SHA256" ofp "$W/pki/ofp-ca.pem"
 "$RSYSLOGD" -N1 -f "$W/rs2.conf" > "$W/rs2-check.txt" 2>&1 && "$RSYSLOGD" -N1 -f "$W/rs3.conf" >> "$W/rs2-check.txt" 2>&1 || { cat "$W/rs2-check.txt"; die "rsyslogd rejects the fingerprint configs"; }
 RPID2=$(start_rs "$W/rs2.conf" "$W/rsyslog2.log" "$W/rs2/pid" $P_FP) && RPID3=$(start_rs "$W/rs3.conf" "$W/rsyslog3.log" "$W/rs3/pid" $P_OFP) \
   && ok "two more rsyslogd: default GnuTLS imrelp (ports $P_FP, $P_FPBAD) and OpenSSL imrelp (ports $P_OFP, $P_O256), fingerprint auth" \
@@ -249,6 +253,9 @@ siemc "relps://127.0.0.1:$P_O256" && tokens 950 1 >/dev/null; sleep 6
 
 step "staged rotation: both fingerprints pinned, then activate, no gap"
 siem "relp://127.0.0.1:$P_PLAIN"   # park the export on the plain collector while rs2 restarts (ends the TLS session cleanly)
+# The SHA-256 probe's entry (u950) is held if that pin was refused: let it land on the plain collector first, so the
+# counts below see only this step's entries.
+for i in $(seq 150); do cat "$W"/got-*.log 2>/dev/null | grep -qE 'u950([^0-9]|$)' && break; sleep 0.2; done
 ROT=$($KS siem client-cert rotate --data "$W/srv" 2>&1)
 BOTH=$(echo "$ROT" | grep -o 'tls.permittedPeer=\[.*\]')
 echo "$ROT" | grep -q "Staged" && [ "$(echo "$BOTH" | grep -o SHA1 | wc -l)" = 2 ] && ok "rotate staged a second certificate and printed both: $BOTH" || bad "failed: rotate output ($ROT)"

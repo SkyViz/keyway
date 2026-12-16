@@ -491,6 +491,11 @@ Offline tools
                 {
                     // Vote 13: what the operator pastes into rsyslog. The key itself never leaves the server.
                     JsonObject act = r["active"] as JsonObject, next = r["pending"] as JsonObject;
+                    if (a.Has("pem"))   // only the PEM text, active then staged, ready to append to a CA file (OpenSSL imrelp)
+                    {
+                        foreach (JsonObject x in new JsonObject[] { act, next }) if (x != null) Console.Write((string)x["pem"] + "\n");
+                        return 0;
+                    }
                     foreach (JsonObject x in new JsonObject[] { act, next })
                     {
                         if (x == null) continue;
@@ -500,7 +505,6 @@ Offline tools
                         Console.WriteLine("  expires " + DateTimeOffset.FromUnixTimeSeconds((long)x["notAfter"]).UtcDateTime.ToString("u") + " (" + x["daysLeft"] + " days)");
                     }
                     Console.WriteLine("rsyslog imrelp input: tls.authmode=\"fingerprint\" " + r["permittedPeer"]);
-                    if (a.Has("pem") && act != null) Console.Write((string)act["pem"]);
                 }
                 else Cli.Print(r);
             }

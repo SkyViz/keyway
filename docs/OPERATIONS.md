@@ -83,14 +83,17 @@ and `keyway-server status` shows how close each limit is, under `margins`.
 - **Client certificate (vote 13).** With `"clientCert": "generated"` (tls:// or relps:// only), the organization shows
   its own certificate: ECDSA P-256, `CN=keyway-siem-ORG`, valid 2 years, made at `policy set` or by
   `keyway-server siem client-cert [--tenant ID]`, which prints the line to pin. Its key is in the organization's folder
-  (`siem-client.key`: DPAPI on Windows, 0600 elsewhere) and is never printed. On rsyslog this works with the default
-  GnuTLS backend as well as OpenSSL:
+  (`siem-client.key`: DPAPI on Windows, 0600 elsewhere) and is never printed. On rsyslog, use imrelp's default
+  GnuTLS backend:
   ```
   module(load="imrelp")
   input(type="imrelp" port="2514" tls="on" tls.cacert="/etc/rsyslog.d/ca.pem" tls.mycert="/etc/rsyslog.d/collector.pem"
         tls.myprivkey="/etc/rsyslog.d/collector.key" tls.authmode="fingerprint"
         tls.permittedPeer=["SHA1:..."])   # the line `siem client-cert` prints
   ```
+  With the OpenSSL backend (`tls.tlslib="openssl"`), librelp also checks the certificate chain in fingerprint mode and
+  refuses a self-signed client ("err 18: self-signed certificate"): append `keyway-server siem client-cert --pem` (only
+  the PEM; after `rotate` it prints both) to the `tls.cacert` file as well. Both setups are tested in CI.
   librelp compares SHA-1 fingerprints only, so that is the form to pin (the CLI shows SHA-256 too). The collector then
   refuses any other sender, so you no longer depend on the firewall alone; `audit verify` (F55) stays the record of truth.
 - **Rotation is staged.** `siem client-cert rotate` makes a second certificate and prints both fingerprints; put both in
