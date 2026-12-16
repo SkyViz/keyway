@@ -112,44 +112,54 @@ namespace Keyway.Tests
         }
 
         [Test]
-        public static void O01_Setup()
+        public static void O01_Setup() { EnsureServer(); }
+
+        /// The shared server and two agents, started once for the whole class (vote 16): every O-test calls this first, so
+        /// each can also run alone (`keyway-tests O21_`). Tests put back any policy or clock change in a finally block.
+        static readonly object fixture = new object();
+        static void EnsureServer()
         {
-            oldRunner = Agent.Runner;
-            Agent.Runner = Fake;
-            Webhook.Override = delegate (string url, string json) { lock (hooks) hooks.Add(json); };
-            string d = TestDir.New("opfiles");
-            sample = Path.Combine(d, "sample.db"); restored = Path.Combine(d, "restored.db");
-            File.WriteAllBytes(sample, Bin.Random(4096));
-            data = TestDir.New("opsrv");
-            ServerConfig cfg = new ServerConfig();
-            cfg.Listen = "127.0.0.1:0"; cfg.RelayListen = "127.0.0.1:0"; cfg.ConsoleListen = "127.0.0.1:0"; cfg.ApiListen = "127.0.0.1:0"; cfg.MonitorSeconds = 3600;
-            KeywayServer.Init(data, cfg);
-            srv = new KeywayServer(data);
-            srv.Start();
-            server = "127.0.0.1:" + srv.ControlPort;
-            basePolicy = @"{
-  ""EXTRA"": 0,
-  ""groups"": { ""staff"": { ""users"": [""alice""] } },
-  ""sites"": { ""lab"": {} },
-  ""resources"": { ""db"": { ""site"": ""lab"", ""address"": ""127.0.0.1:5432"", ""protocol"": ""tcp"" },
-                   ""ops"": { ""site"": ""lab"", ""address"": ""127.0.0.1:22"", ""protocol"": ""ssh"" } },
-  ""rules"": [ { ""name"": ""staff-db"", ""who"": [""group:staff""], ""to"": [""resource:db""] },
-               { ""name"": ""staff-ops"", ""who"": [""group:staff""], ""to"": [""resource:ops""], ""require"": { ""mfaWithinMinutes"": 60 } } ],
-  ""alerts"": { ""webhook"": ""https://hooks.example/keyway"" },
-  ""maintenance"": { ""window"": ""WINDOW"" },
-  ""commands"": { ""needApproval"": [""vm:stop:*""] }
-}";
-            StartNut();
-            SetPolicy(Window(-1, 1), null);
-            h1 = AgentHome("web-1"); h2 = AgentHome("web-2");
-            a1 = new Agent(h1); a1.Start();
-            a2 = new Agent(h2); a2.Start();
-            WaitFor(delegate { return a1.Connected && a2.Connected; }, "agents online");
+            lock (fixture)
+            {
+                if (srv != null) return;
+                oldRunner = Agent.Runner;
+                Agent.Runner = Fake;
+                Webhook.Override = delegate (string url, string json) { lock (hooks) hooks.Add(json); };
+                string d = TestDir.New("opfiles");
+                sample = Path.Combine(d, "sample.db"); restored = Path.Combine(d, "restored.db");
+                File.WriteAllBytes(sample, Bin.Random(4096));
+                data = TestDir.New("opsrv");
+                ServerConfig cfg = new ServerConfig();
+                cfg.Listen = "127.0.0.1:0"; cfg.RelayListen = "127.0.0.1:0"; cfg.ConsoleListen = "127.0.0.1:0"; cfg.ApiListen = "127.0.0.1:0"; cfg.MonitorSeconds = 3600;
+                KeywayServer.Init(data, cfg);
+                srv = new KeywayServer(data);
+                srv.Start();
+                server = "127.0.0.1:" + srv.ControlPort;
+                basePolicy = @"{
+      ""EXTRA"": 0,
+      ""groups"": { ""staff"": { ""users"": [""alice""] } },
+      ""sites"": { ""lab"": {} },
+      ""resources"": { ""db"": { ""site"": ""lab"", ""address"": ""127.0.0.1:5432"", ""protocol"": ""tcp"" },
+                       ""ops"": { ""site"": ""lab"", ""address"": ""127.0.0.1:22"", ""protocol"": ""ssh"" } },
+      ""rules"": [ { ""name"": ""staff-db"", ""who"": [""group:staff""], ""to"": [""resource:db""] },
+                   { ""name"": ""staff-ops"", ""who"": [""group:staff""], ""to"": [""resource:ops""], ""require"": { ""mfaWithinMinutes"": 60 } } ],
+      ""alerts"": { ""webhook"": ""https://hooks.example/keyway"" },
+      ""maintenance"": { ""window"": ""WINDOW"" },
+      ""commands"": { ""needApproval"": [""vm:stop:*""] }
+    }";
+                StartNut();
+                SetPolicy(Window(-1, 1), null);
+                h1 = AgentHome("web-1"); h2 = AgentHome("web-2");
+                a1 = new Agent(h1); a1.Start();
+                a2 = new Agent(h2); a2.Start();
+                WaitFor(delegate { return a1.Connected && a2.Connected; }, "agents online");
+            }
         }
 
         [Test]
         public static void O02_VmControlIsAllowListed()
         {
+            EnsureServer();
             JsonArray r = (JsonArray)Admin("runbook.run", J("{\"name\":\"vm:start:web\",\"target\":\"name:web-1\"}"));
             string id = (string)r[0]["id"];
             WaitFor(delegate { return Status(id) == "done"; }, "vm start done");
@@ -166,6 +176,7 @@ namespace Keyway.Tests
         [Test]
         public static void O03_FourEyesApproval()
         {
+            EnsureServer();
             JsonArray r = (JsonArray)AdminAs("ann", "runbook.run", J("{\"name\":\"vm:stop:web\",\"target\":\"name:web-1\"}"));
             string id = (string)r[0]["id"], batch = (string)r[0]["batch"];
             Assert.Equal("awaiting-approval", Status(id), "waits for a second admin");
@@ -183,6 +194,7 @@ namespace Keyway.Tests
         [Test]
         public static void O04_BackupIsVerifiedByARestoreTest()
         {
+            EnsureServer();
             JsonArray r = (JsonArray)Admin("runbook.run", J("{\"name\":\"backup\",\"target\":\"name:web-1\"}"));
             string id = (string)r[0]["id"];
             WaitFor(delegate { return Status(id) != "sent"; }, "backup finished");
@@ -202,6 +214,7 @@ namespace Keyway.Tests
         [Test]
         public static void O05_UpsLowBatteryActsOnceOnTheMachine()
         {
+            EnsureServer();
             bool on, low; int ch;
             Agent.ParseUps("nut", "ups.status: OB DISCHRG LB\nbattery.charge: 18.0\n", out on, out low, out ch);
             Assert.True(!on && low && ch == 18, "NUT on battery, low, 18%");
@@ -233,6 +246,7 @@ namespace Keyway.Tests
         [Test]
         public static void O06_PatchRolloutWindowOneAtATimeStopOnFailure()
         {
+            EnsureServer();
             SetPolicy(Window(2, 3), null);   // window closed
             lock (ran) ran.Clear();
             JsonArray runs = (JsonArray)Admin("patch.rollout", J("{\"target\":\"site:lab\"}"));
@@ -273,6 +287,7 @@ namespace Keyway.Tests
         [Test]
         public static void O07_RestApiKeys()
         {
+            EnsureServer();
             string rk = (string)Admin("apikey.create", J("{\"name\":\"ci-read\",\"scope\":\"read\",\"days\":30}"))["key"];
             string wk = (string)Admin("apikey.create", J("{\"name\":\"ci-write\",\"scope\":\"write\"}"))["key"];
             Assert.Equal(200, (int)Http("GET", "/openapi.json", null, null).StatusCode, "OpenAPI is public");
@@ -302,6 +317,7 @@ namespace Keyway.Tests
         [Test]
         public static void O08_SiemExport()
         {
+            EnsureServer();
             UdpClient udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
             int up = ((IPEndPoint)udp.Client.LocalEndPoint).Port;
             List<string> posted = new List<string>(); string auth = null;
@@ -347,6 +363,7 @@ namespace Keyway.Tests
         [Test]
         public static void O09_ComplianceAndExplain()
         {
+            EnsureServer();
             JsonObject e = (JsonObject)Admin("compliance.export", null);
             JsonObject ev = (JsonObject)e["evidence"];
             Assert.Equal("keyway-evidence-1", (string)ev["format"], "format");
@@ -366,6 +383,7 @@ namespace Keyway.Tests
         [Test]
         public static void O10_McpServer()
         {
+            EnsureServer();
             McpServer mcp = AdminMcp.Create(delegate (string m, JsonObject p) { return srv.AdminRpc("default", "mcp-test", true, m, p); }, false);
             string input = string.Join("\n", new string[] {
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}",
@@ -405,6 +423,7 @@ namespace Keyway.Tests
         [Test]
         public static void O11_ReleaseSignatures()
         {
+            EnsureServer();
             using (SigningKey k = SigningKey.Generate(false))
             using (SigningKey other = SigningKey.Generate(false))
             {
@@ -422,6 +441,7 @@ namespace Keyway.Tests
         [Test]
         public static void O12_StandbyTakesOverWhenActiveStops()
         {
+            EnsureServer();
             string d = TestDir.New("hasrv");
             ServerConfig cfg = new ServerConfig();
             cfg.Listen = "127.0.0.1:0"; cfg.RelayListen = "127.0.0.1:0"; cfg.ConsoleListen = "127.0.0.1:0"; cfg.MonitorSeconds = 3600;
@@ -468,6 +488,7 @@ namespace Keyway.Tests
         [Test]
         public static void O13_RunsReportedRunningStayAliveSilentOnesAreLost()
         {
+            EnsureServer();
             hang.Reset();
             JsonArray r = (JsonArray)Admin("runbook.run", J("{\"name\":\"hang\",\"target\":\"name:web-2\"}"));
             string id = (string)r[0]["id"];
@@ -494,6 +515,7 @@ namespace Keyway.Tests
         [Test]
         public static void O15_DeadlineAndAgentStepCap()
         {
+            EnsureServer();
             hang.Reset();
             JsonArray r = (JsonArray)Admin("runbook.run", J("{\"name\":\"hang\",\"target\":\"name:web-2\"}"));
             string id = (string)r[0]["id"];
@@ -531,6 +553,7 @@ namespace Keyway.Tests
         [Test]
         public static void O16_OldAgentKeepsTheThreeHourRule()
         {
+            EnsureServer();
             // R2 compatibility: an agent from before R2 sends no "running"; the server keeps the old rules for it.
             hang.Reset();
             NodeHome h3 = AgentHome("web-3");
@@ -560,6 +583,7 @@ namespace Keyway.Tests
         [Test]
         public static void O14_PublicPlainHttpApiRefused()
         {
+            EnsureServer();
             string d = TestDir.New("insecure");
             ServerConfig cfg = new ServerConfig();
             cfg.Listen = "127.0.0.1:0"; cfg.RelayListen = "127.0.0.1:0"; cfg.ConsoleListen = "127.0.0.1:0"; cfg.ApiListen = "0.0.0.0:0"; cfg.MonitorSeconds = 3600;
@@ -573,6 +597,7 @@ namespace Keyway.Tests
         [Test]
         public static void O17_ApiKeyScopesPerRoute()
         {
+            EnsureServer();
             // R3: every route names its scope (OpenAPI shows it); every write route has a scope that is not "read".
             JsonObject doc = (JsonObject)JsonNode.Parse(Body(Http("GET", "/openapi.json", null, null)));
             int writes = 0;
@@ -608,6 +633,7 @@ namespace Keyway.Tests
         [Test]
         public static void O18_WatchdogFencesAStalledServerNotAPausedOne()
         {
+            EnsureServer();
             string d = TestDir.New("fencesrv");
             ServerConfig cfg = new ServerConfig();
             cfg.Listen = "127.0.0.1:0"; cfg.RelayListen = "127.0.0.1:0"; cfg.ConsoleListen = "127.0.0.1:0"; cfg.MonitorSeconds = 3600;
@@ -660,11 +686,13 @@ namespace Keyway.Tests
         [Test]
         public static void O19_SiemLagAlert()
         {
+            EnsureServer();
             // R4 (P5): an unreachable collector is not silent: past siem.maxLagMinutes the server alerts and audits siem.lag.
             SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"syslog\": \"relp://127.0.0.1:1\", \"maxLagMinutes\": 1 }");
             try
             {
-                Admin("status", null);
+                // Something to export, so the test does not depend on entries left by earlier tests (vote 16).
+                JsonObject t = new JsonObject(); t["kind"] = "agent"; t["site"] = "lab"; Admin("token.create", t);
                 WaitFor(delegate { SiemForwarder f = srv.SiemFor("default"); return f != null && f.BehindSince > 0; }, "the export falls behind");
                 srv.MonitorOnce();
                 Assert.False(Audited("siem.lag", null), "not before maxLagMinutes");
@@ -681,6 +709,7 @@ namespace Keyway.Tests
         [Test]
         public static void O20_BadFenceSettingFailsAtStart()
         {
+            EnsureServer();
             // P5: `serve` and `serve --standby` check fenceAfterSeconds at process start, not at the takeover.
             string d = TestDir.New("fencecfg");
             ServerConfig cfg = new ServerConfig();
@@ -695,6 +724,7 @@ namespace Keyway.Tests
         [Test]
         public static void O21_SiemClientCertificate()
         {
+            EnsureServer();
             // Vote 13: made at policy set (so it can be pinned before the first export), staged rotation, audited, shown
             // in status, and warned about at 30, 7 and 1 days, once each.
             Assert.Throws<UserFacingException>(delegate { SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"syslog\": \"relp://127.0.0.1:1\", \"clientCert\": \"generated\" }"); }, "clientCert needs tls:// or relps://");
@@ -745,7 +775,8 @@ namespace Keyway.Tests
         [Test]
         public static void O99_Shutdown()
         {
-            a1.Dispose(); a2.Dispose(); srv.Dispose();
+            if (srv == null) return;
+            a1.Dispose(); a2.Dispose(); srv.Dispose(); srv = null;
             Agent.Runner = oldRunner; Webhook.Override = null;
         }
     }

@@ -46,6 +46,8 @@ jobs:
         run: tools/build.sh test
       - name: tests with the BouncyCastle provider
         run: KEYWAY_CRYPTO=bc dotnet bin/keyway-tests.dll
+      - name: a few tests alone, each in its own process (vote 16; catches tests that need an earlier one)
+        run: for t in OpsE2E.O19_ OpsE2E.O21_ RelpTests.ClientCertificateGoesToTheCollector; do dotnet bin/keyway-tests.dll "$t" | tee one.log; grep -q -- "---- 1 passed, 0 failed, 1 total" one.log || exit 1; done
       - name: process-level e2e
         run: tools/e2e.sh 2>&1 | tee e2e.log
       - name: RELP interop with a real rsyslog imrelp
