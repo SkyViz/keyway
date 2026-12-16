@@ -724,6 +724,7 @@ namespace Keyway.Tests
 
                 Admin("status", null);
                 WaitFor(delegate { return srv.SiemFor("default") != null; }, "the forwarder");
+                Assert.True(srv.SiemFor("default").CollectorCheck == null, "the server never sets the test-only collector check");
                 JsonNode cc = Admin("status", null)["margins"]["siem"]["clientCert"];
                 Assert.True(cc != null && (string)cc["sha1"] == next && (long)cc["daysLeft"] >= 728, "status shows it: " + (cc == null ? "null" : cc.ToJsonString()));
 

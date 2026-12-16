@@ -52,7 +52,9 @@ namespace Keyway.Server
                 DateTimeOffset now = new DateTimeOffset(DateTime.SpecifyKind(Clock.Now(), DateTimeKind.Utc));
                 using (X509Certificate2 c = req.CreateSelfSigned(now.AddHours(-1), now.AddDays(ValidDays)))
                 {
-                    JsonObject secret = new JsonObject(); secret["pkcs8"] = Convert.ToBase64String(key.ExportPkcs8PrivateKey());
+                    byte[] der = key.ExportPkcs8PrivateKey();
+                    JsonObject secret = new JsonObject(); secret["pkcs8"] = Convert.ToBase64String(der);
+                    Array.Clear(der, 0, der.Length);
                     KeyFile.Write(P(next, ".key"), secret.ToJsonString());   // key first: a PEM never exists without its key
                     Files.WriteAtomicText(P(next, ".pem"), c.ExportCertificatePem() + "\n");
                 }
@@ -72,13 +74,14 @@ namespace Keyway.Server
         /// Stages a new certificate next to the active one (replacing an earlier staged one).
         public void Rotate() { if (!HasActive) Make(false); else Make(true); }
 
-        /// The staged certificate becomes the active one; the old key file is deleted.
+        /// The staged certificate becomes the active one; the old key file is replaced.
         public void Activate()
         {
             if (!HasPending) throw new UserFacingException("There is no staged SIEM client certificate.", "Run `keyway-server siem client-cert rotate` first.");
-            File.Copy(P(true, ".key"), P(false, ".key"), true);
-            File.Copy(P(true, ".pem"), P(false, ".pem"), true);
-            File.Delete(P(true, ".pem")); File.Delete(P(true, ".key"));
+            // Key first, then the certificate, each an atomic rename. If this stops after the key, the staged certificate is
+            // still there and running activate again finishes it (LoadForTls says so meanwhile).
+            if (File.Exists(P(true, ".key"))) File.Move(P(true, ".key"), P(false, ".key"), true);
+            File.Move(P(true, ".pem"), P(false, ".pem"), true);
         }
 
         /// The active certificate with its private key, for SslStream. On Windows SChannel cannot use an ephemeral key, so
@@ -102,7 +105,13 @@ namespace Keyway.Server
                 int read;
                 key.ImportPkcs8PrivateKey(pkcs8, out read);
                 Array.Clear(pkcs8, 0, pkcs8.Length);
-                X509Certificate2 withKey = pub.CopyWithPrivateKey(key);
+                X509Certificate2 withKey;
+                try { withKey = pub.CopyWithPrivateKey(key); }
+                catch (ArgumentException)
+                {
+                    throw new UserFacingException("The SIEM client key does not belong to its certificate.",
+                        HasPending ? "An `activate` was interrupted: run `keyway-server siem client-cert activate` again." : "Run `keyway-server siem client-cert rotate`, pin the new fingerprint on the collector, then `activate`.");
+                }
                 if (!OperatingSystem.IsWindows()) return withKey;
                 using (withKey)
                 {

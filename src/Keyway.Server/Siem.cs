@@ -524,6 +524,11 @@ namespace Keyway.Server
         // ------------------------------------------------------------------ vote 13: the organization's SIEM client certificate
         readonly Dictionary<string, X509Certificate2> siemCerts = new Dictionary<string, X509Certificate2>();
         readonly HashSet<string> siemCertAlerted = new HashSet<string>();   // "TENANT|unreadable" and "TENANT|SHA1|days"
+        readonly List<X509Certificate2> siemCertsReplaced = new List<X509Certificate2>();   // disposed at shutdown (vote 14)
+        /// One lock for the certificate files of every organization: show, rotate, activate and loading never interleave,
+        /// so a key and its certificate are never read half-switched (vote 14). These calls are rare.
+        readonly object siemCertFiles = new object();
+        int siemCertGen;   // bumped by activate, under lock (siemCerts)
 
         public SiemClientCert SiemCertStore(string tenant) { return new SiemClientCert(TenantDir(tenant), tenant); }
 
@@ -531,40 +536,48 @@ namespace Keyway.Server
         /// unlocked (a data folder restored on another host) is alerted and audited once, and never silently replaced.
         X509Certificate2 SiemCertFor(string tenant)
         {
+            X509Certificate2 c;
+            int gen;
+            lock (siemCerts) { if (siemCerts.TryGetValue(tenant, out c)) return c; gen = siemCertGen; }
+            // Loaded outside the cache lock: activate holds the file lock and then takes the cache lock, never the reverse.
+            try { lock (siemCertFiles) c = SiemCertStore(tenant).LoadForTls(); }
+            catch (Exception ex)
+            {
+                bool first; lock (siemCertAlerted) first = siemCertAlerted.Add(tenant + "|unreadable");
+                if (first)
+                {
+                    Audit.Append(tenant, "keyway", "siem.clientcert.unreadable", null, "failed", O("error", ex.Message));
+                    string why = ex.Message;
+                    ThreadPool.QueueUserWorkItem(delegate { Alert(tenant, "SIEM export stopped: " + why, null); });   // webhooks off this thread
+                }
+                throw;
+            }
+            lock (siemCertAlerted) siemCertAlerted.Remove(tenant + "|unreadable");
             lock (siemCerts)
             {
-                X509Certificate2 c;
-                if (siemCerts.TryGetValue(tenant, out c)) return c;
-                try { c = SiemCertStore(tenant).LoadForTls(); }
-                catch (Exception ex)
-                {
-                    bool first; lock (siemCertAlerted) first = siemCertAlerted.Add(tenant + "|unreadable");
-                    if (first)
-                    {
-                        Audit.Append(tenant, "keyway", "siem.clientcert.unreadable", null, "failed", O("error", ex.Message));
-                        Alert(tenant, "SIEM export stopped: " + ex.Message, null);
-                    }
-                    throw;
-                }
+                X509Certificate2 other;
+                if (siemCerts.TryGetValue(tenant, out other)) { c.Dispose(); return other; }   // another thread won the race
+                if (gen != siemCertGen) { siemCertsReplaced.Add(c); return c; }   // activate ran meanwhile: use once, load again next time
                 siemCerts[tenant] = c;
-                lock (siemCertAlerted) siemCertAlerted.Remove(tenant + "|unreadable");
                 return c;
             }
         }
 
         /// After `activate`: the next batch loads the new certificate, and the forwarder closes the old session cleanly.
-        /// The old certificate object is left for the collector (a batch may be using it); Windows drops its key when it
-        /// is collected.
+        /// The old certificate object may still be in use by a batch, so it is disposed at shutdown, which removes its
+        /// imported key on Windows.
         void SiemCertChanged(string tenant)
         {
-            lock (siemCerts) siemCerts.Remove(tenant);
+            lock (siemCerts) { siemCertGen++; X509Certificate2 old; if (siemCerts.TryGetValue(tenant, out old)) { siemCertsReplaced.Add(old); siemCerts.Remove(tenant); } }
             lock (siemCertAlerted) siemCertAlerted.Remove(tenant + "|unreadable");
             SiemForwarder f = SiemFor(tenant);
             if (f != null) f.Wake();
         }
 
         /// siem.clientcert: show (creating the certificate if there is none), rotate (stage a new one) or activate.
-        JsonObject SiemClientCertCall(string tenant, string actor, string action)
+        JsonObject SiemClientCertCall(string tenant, string actor, string action) { lock (siemCertFiles) return SiemClientCertCallLocked(tenant, actor, action); }
+
+        JsonObject SiemClientCertCallLocked(string tenant, string actor, string action)
         {
             SiemClientCert st = SiemCertStore(tenant);
             using (X509Certificate2 before = st.Read(false))
@@ -617,11 +630,14 @@ namespace Keyway.Server
             }
         }
 
+        bool Unreadable(string tenant) { lock (siemCertAlerted) return siemCertAlerted.Contains(tenant + "|unreadable"); }
+
         JsonObject SiemCertMargin(string tenant)
         {
             SiemClientCert st = SiemCertStore(tenant);
             using (X509Certificate2 a = st.Read(false)) using (X509Certificate2 n = st.Read(true))
-                return a == null ? null : O("sha1", SiemClientCert.Sha1(a), "daysLeft", SiemClientCert.DaysLeft(a), "pendingSha1", n == null ? null : SiemClientCert.Sha1(n));
+                return a == null ? null : O("sha1", SiemClientCert.Sha1(a), "daysLeft", SiemClientCert.DaysLeft(a), "pendingSha1", n == null ? null : SiemClientCert.Sha1(n),
+                    "keyUnreadable", Unreadable(tenant));
         }
         public SiemForwarder SiemFor(string tenant)
  { lock (siem) { SiemForwarder f; return siem.TryGetValue(tenant, out f) ? f : null; } }
@@ -637,7 +653,8 @@ namespace Keyway.Server
             lock (siem) { all = siem.Values.ToList(); siem.Clear(); }
             int late = SiemForwarder.DisposeSideBySide(all.Cast<IDisposable>().ToList(), 10000);
             if (late > 0) Log.Warn("SIEM export: " + late + " of " + all.Count + " tenants did not close their collector session within 10 s at shutdown");
-            lock (siemCerts) { foreach (X509Certificate2 c in siemCerts.Values) c.Dispose(); siemCerts.Clear(); }   // Windows removes the imported keys
+            // Windows removes the imported keys. A forwarder still closing past the deadline may fail its last handshake.
+            lock (siemCerts) { foreach (X509Certificate2 c in siemCerts.Values.Concat(siemCertsReplaced)) c.Dispose(); siemCerts.Clear(); siemCertsReplaced.Clear(); }
         }
     }
 }

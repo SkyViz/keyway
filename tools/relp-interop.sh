@@ -225,20 +225,21 @@ siemc() # URL: relps with the organization's client certificate
   printf '{ "version": 1, "siem": { "syslog": "%s", "clientCert": "generated" } }\n' "$1" > "$W/policy.json"
   $KS policy set "$W/policy.json" --data "$W/srv" > /dev/null
 }
-refused() # PORT LOG WHAT: Keyway counts a failure, the bad ruleset got nothing, and rsyslog logged why
+mark() { wc -l < "$1" 2>/dev/null || echo 0; }
+refused() # PORT LOG WHAT MARK: Keyway counts a failure, and rsyslog logged why for that port after MARK (this attempt only)
 {
   local f0=$(failures)
   tokens 900 1 >/dev/null
-  for i in $(seq 200); do [ "$(failures)" -gt "$f0" ] 2>/dev/null && grep "$1" "$2" | grep -qiE "$3" && break; sleep 0.2; done
-  [ "$(failures)" -gt "$f0" ] 2>/dev/null && grep "$1" "$2" | grep -qiE "$3"
+  for i in $(seq 200); do [ "$(failures)" -gt "$f0" ] 2>/dev/null && tail -n +"$(( $4 + 1 ))" "$2" | grep "$1" | grep -qiE "$3" && break; sleep 0.2; done
+  [ "$(failures)" -gt "$f0" ] 2>/dev/null && tail -n +"$(( $4 + 1 ))" "$2" | grep "$1" | grep -qiE "$3"
 }
 siemc "relps://127.0.0.1:$P_FP" && tokens 31 4 && wait_count 4 30 "$W/got-fp.log" \
   && ok "default GnuTLS imrelp with fingerprint auth: our certificate accepted, 4 entries arrived" || bad "failed: GnuTLS fingerprint delivery ($(count "$W/got-fp.log") of 4)"
-siem "relps://127.0.0.1:$P_FPBAD"
-refused $P_FPBAD "$W/rsyslog2.log" "certificate|no peer|did not provide" && [ ! -s "$W/got-fp-bad.log" ] \
+M=$(mark "$W/rsyslog2.log"); siem "relps://127.0.0.1:$P_FPBAD"
+refused $P_FPBAD "$W/rsyslog2.log" "certificate|no peer|did not provide" "$M" && [ ! -s "$W/got-fp-bad.log" ] \
   && ok "no client certificate: GnuTLS imrelp refuses the session (logged), nothing delivered" || bad "failed: session without a client certificate was not refused"
-siemc "relps://127.0.0.1:$P_FPBAD"
-refused $P_FPBAD "$W/rsyslog2.log" "fingerprint|permit" && [ ! -s "$W/got-fp-bad.log" ] \
+M=$(mark "$W/rsyslog2.log"); siemc "relps://127.0.0.1:$P_FPBAD"
+refused $P_FPBAD "$W/rsyslog2.log" "fingerprint|permit" "$M" && [ ! -s "$W/got-fp-bad.log" ] \
   && ok "another pinned fingerprint: refused (fingerprint error in rsyslog's log), nothing delivered" || bad "failed: wrong fingerprint was not refused"
 siemc "relps://127.0.0.1:$P_OFP" && wait_count 6 60 "$W/got-fp.log" "$W/got-ofp.log" \
   && ok "OpenSSL imrelp with fingerprint auth: accepted, and the 2 held entries arrived" || bad "failed: OpenSSL fingerprint delivery ($(count "$W/got-fp.log" "$W/got-ofp.log") of 6)"
@@ -259,6 +260,15 @@ siemc "relps://127.0.0.1:$P_FP" && tokens 41 2 && wait_count $((B0 + 2)) 30 "$W/
   && ok "still the old certificate while both are pinned: delivered" || bad "failed: delivery before activate"
 $KS siem client-cert activate --data "$W/srv" > /dev/null 2>&1 && tokens 43 2 && wait_count $((B0 + 4)) 30 "$W/got-fp.log" "$W/got-ofp.log" \
   && ok "after activate the new certificate is used and accepted: delivered, nothing lost" || bad "failed: delivery after activate ($(count "$W/got-fp.log" "$W/got-ofp.log") of $((B0 + 4)))"
+# Unpin the old certificate, as the runbook says after activate: only the new one is accepted now.
+NEW=$($KS siem client-cert --data "$W/srv" 2>&1 | grep -o 'tls.permittedPeer=\[.*\]')
+siem "relp://127.0.0.1:$P_PLAIN"; kill "$RPID2" 2>/dev/null; for i in $(seq 50); do listening $P_FP || break; sleep 0.2; done
+rsconf "$W/rs2.conf" "$W/rs2" gnutls $P_FP "$NEW" $P_FPBAD "$OTHER" fp
+RPID2=$(start_rs "$W/rs2.conf" "$W/rsyslog2.log" "$W/rs2/pid" $P_FP) || die "rs2 did not restart"
+B1=$(count "$W/got-fp.log" "$W/got-ofp.log")
+[ "$NEW" != "$PEER" ] && [ "$(echo "$NEW" | grep -o SHA1 | wc -l)" = 1 ] && siemc "relps://127.0.0.1:$P_FP" && tokens 45 2 \
+  && wait_count $((B1 + 2)) 30 "$W/got-fp.log" "$W/got-ofp.log" \
+  && ok "old fingerprint unpinned: only the new certificate is pinned, and it is accepted" || bad "failed: delivery with only the new pin ($NEW)"
 grep -q "siem.clientcert.activate" "$W/srv/audit.jsonl" && ok "create, rotate and activate are in the signed audit log" || bad "failed: activate not audited"
 UNEXPECTED2=$(cat "$W/rsyslog2.log" "$W/rsyslog3.log" 2>/dev/null | grep -iE 'error|fail' | grep -vE "imrelp\[($P_FPBAD|$P_O256)\]")
 [ -z "$UNEXPECTED2" ] && ok "the fingerprint collectors logged errors only on the ports meant to refuse ($P_FPBAD, $P_O256)" \

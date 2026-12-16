@@ -443,3 +443,22 @@ notes the build must follow:
   `tools/relp-interop.sh`, a second rsyslogd with the default GnuTLS backend and fingerprint auth, a port with the
   wrong fingerprint that must fail with a TLS error, and SHA1 and SHA256 peers on each backend. The CLI prints only the
   forms that pass (librelp's source shows SHA1 only).
+
+## Vote 14: final review of the vote-13 build (2026-12-16)
+
+ACCEPT 4/5 (P2, P3, P4, P5). P1 voted REJECT until its MUST was fixed; the fix (exact `KEYWAY_SIEM_<ORG>_TOKEN`, on
+PR #3) is in, which was P1's stated condition. All five set the same condition: merge only after CI passes with the
+real-rsyslog fingerprint checks. Acted on:
+- **P1:** `tokenEnv` must be the exact name, not a prefix: organization `acme` could read `acme-eu`'s token. The
+  exported key bytes are wiped.
+- **P1, P2, P4, P5:** one lock for the certificate files (show, rotate, activate, loading). `activate` moves the key and
+  then the certificate, so a run interrupted between them is finished by running it again (and loading says so).
+  Certificates replaced by `activate` are disposed at shutdown, and a load that races an `activate` is not cached.
+  The "unreadable" alert is queued off the lock. `status` shows `keyUnreadable`.
+- **P2, P4:** the interop refusals read only this attempt's rsyslog lines. After `activate`, the GnuTLS collector is
+  restarted with only the new fingerprint pinned, and delivery is checked again.
+- **P3, P5:** the runbook says to unpin the old fingerprint after `activate`, covers an interrupted `activate`, an
+  `activate` before pinning, keys left behind by a hard kill on Windows, and that `tls://` with a certificate is not
+  tested against a real rsyslog. The CLI labels SHA-256 as not for imrelp.
+- **P4:** a test that the server never sets the test-only `CollectorCheck`, and that the key file is 0600 on Unix.
+- Waived: configurable alert days (fixed at 30, 7 and 1 days, with fixed 2-year validity, documented), and an opaque CN.

@@ -95,12 +95,20 @@ and `keyway-server status` shows how close each limit is, under `margins`.
   refuses any other sender, so you no longer depend on the firewall alone; `audit verify` (F55) stays the record of truth.
 - **Rotation is staged.** `siem client-cert rotate` makes a second certificate and prints both fingerprints; put both in
   `tls.permittedPeer` and reload rsyslog, then `siem client-cert activate`. The export closes its session and reconnects
-  with the new one, with no gap. Each step is audited (`siem.clientcert.create`, `.rotate`, `.activate`, with SHA-256).
+  with the new one, with no gap. Then remove the old fingerprint from `tls.permittedPeer` and reload rsyslog again, so the
+  old certificate (and the old key in older backups) is no longer accepted. Each step is audited (`siem.clientcert.create`,
+  `.rotate`, `.activate`, with SHA-256). If `activate` was interrupted, the export stops with "does not belong to its
+  certificate": run `activate` again. If you activated before pinning, pin the line `siem client-cert` prints now and
+  reload; RELP resends what waited, so nothing is lost.
   Alerts and `siem.clientcert.expiring` audit entries come at 30, 7 and 1 days before expiry; there is no automatic
   rotation, because a new fingerprint the collector does not know would stop the export.
 - **Restore on another host:** a Windows data folder restored elsewhere cannot unlock the DPAPI-protected key. The export
   stops with an alert and a `siem.clientcert.unreadable` audit entry; Keyway never makes a new key by itself. Run
-  `rotate`, pin the new fingerprint, `activate`.
+  `rotate`, pin the new fingerprint, `activate`. On Windows the key is imported into the service account's key store
+  only while it is in use and removed at a clean stop. After a hard kill (the HA fence, a stop timeout) a DPAPI-protected
+  copy stays there: list such keys with `certutil -key` (machine scope) or `certutil -user -key`, and remove them with `-delkey`.
+- `tls://` syslog can show the certificate too (rsyslog `imtcp` with `streamDriver.authMode="x509/fingerprint"` and
+  `permittedPeer`), but only imrelp is tested against a real rsyslog; prefer `relps://`.
 - Without `clientCert`, Keyway sends no client certificate: then use imrelp's OpenSSL backend without `tls.authmode`
   (`module(load="imrelp" tls.tlslib="openssl")`); the default GnuTLS backend with a certificate asks for a client
   certificate and refuses Keyway ("peer did not provide a certificate"). Anything that reaches the port can then add

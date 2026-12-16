@@ -496,7 +496,7 @@ Offline tools
                         if (x == null) continue;
                         Console.WriteLine((x == act ? "Active" : "Staged (activate after pinning it)") + ": " + x["subject"]);
                         Console.WriteLine("  SHA-1   " + x["sha1"]);
-                        Console.WriteLine("  SHA-256 " + x["sha256"]);
+                        Console.WriteLine("  SHA-256 " + x["sha256"] + "  (audit and inventory; imrelp pins SHA-1)");
                         Console.WriteLine("  expires " + DateTimeOffset.FromUnixTimeSeconds((long)x["notAfter"]).UtcDateTime.ToString("u") + " (" + x["daysLeft"] + " days)");
                     }
                     Console.WriteLine("rsyslog imrelp input: tls.authmode=\"fingerprint\" " + r["permittedPeer"]);

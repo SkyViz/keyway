@@ -223,6 +223,7 @@ namespace Keyway.Tests
             }
             string key = File.ReadAllText(Path.Combine(dir, "siem-client.key"));
             Assert.False(key.Contains("pkcs8") || key.Contains("PRIVATE"), "the key file is not plain");
+            if (!OperatingSystem.IsWindows()) Assert.True(File.GetUnixFileMode(Path.Combine(dir, "siem-client.key")) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "0600 on Unix");
             using (X509Certificate2 k = st.LoadForTls()) Assert.True(k.HasPrivateKey, "loads with its key");
             string first; using (X509Certificate2 c = st.Read(false)) first = SiemClientCert.Sha1(c);
             st.Rotate();
@@ -230,6 +231,12 @@ namespace Keyway.Tests
                 Assert.True(SiemClientCert.Sha1(a) == first && SiemClientCert.Sha1(n) != first, "rotate stages a second one");
             st.Activate();
             using (X509Certificate2 a = st.Read(false)) Assert.True(SiemClientCert.Sha1(a) != first && !st.HasPending, "activate swaps");
+            // An activate that stopped after moving the key (vote 14): loading says to run it again, and that finishes it.
+            st.Rotate();
+            File.Move(Path.Combine(dir, "siem-client-next.key"), Path.Combine(dir, "siem-client.key"), true);
+            Assert.True(Assert.Throws<UserFacingException>(delegate { st.LoadForTls(); }, "half-switched").Hint.Contains("activate` again"), "says to run activate again");
+            st.Activate();
+            using (X509Certificate2 k = st.LoadForTls()) Assert.True(k.HasPrivateKey && !st.HasPending, "a second activate finishes the switch");
             File.WriteAllText(Path.Combine(dir, "siem-client.key"), "garbage");
             Assert.True(Assert.Throws<UserFacingException>(delegate { st.LoadForTls(); }, "a key that cannot be unlocked").Hint.Contains("rotate"), "and says what to do");
         }
