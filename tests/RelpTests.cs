@@ -164,12 +164,38 @@ namespace Keyway.Tests
                     s = new PolicySiem(); s.Syslog = "relp://127.0.0.1:" + b.Port;
                     Append(audit, 4, 5, 0); fw.Wake();
                     WaitFor(delegate { return fw.Offset == new FileInfo(audit).Length; }, "second batch to b", 20);
-                    lock (a) Assert.Equal(1, a.Closes, "the old collector got close");
+                    // The old session's close is sent before the new session opens; its count may land just after the
+                    // client stops waiting for the answer (2 s) on a slow runner, so wait for it rather than check at once.
+                    WaitFor(delegate { lock (a) return a.Closes == 1; }, "the old collector got close", 10);
                     lock (b) Assert.Equal("4,5", string.Join(",", b.Got), "the new collector got the rest");
                     lock (b) Assert.Equal(0, b.Closes, "the new session is still open");
                 }
                 lock (b) Assert.Equal(1, b.Closes, "shutdown ends it with close too");
             }
+        }
+
+        sealed class SlowStop : IDisposable
+        {
+            readonly int ms; readonly bool fail; public volatile bool Done;
+            public SlowStop(int ms, bool fail) { this.ms = ms; this.fail = fail; }
+            public void Dispose() { Thread.Sleep(ms); if (fail) throw new IOException("collector gone"); Done = true; }
+        }
+
+        [Test]
+        public static void ShutdownStopsExportsSideBySide()
+        {
+            // Vote 12 (P4): server shutdown waits for the slowest tenant, not the sum, within one deadline, and one
+            // tenant that throws does not hold up the others.
+            SlowStop a = new SlowStop(1200, false), b = new SlowStop(1200, false), c = new SlowStop(100, true), d = new SlowStop(8000, false);
+            var w = System.Diagnostics.Stopwatch.StartNew();
+            int late = SiemForwarder.DisposeSideBySide(new List<IDisposable> { a, b, c }, 5000);
+            Assert.Equal(0, late, "all three finished");
+            Assert.True(a.Done && b.Done, "both slow ones closed");
+            Assert.True(w.ElapsedMilliseconds < 2300, "side by side, not one after another: " + w.ElapsedMilliseconds + " ms");
+            w.Restart();
+            late = SiemForwarder.DisposeSideBySide(new List<IDisposable> { new SlowStop(200, false), d }, 1500);
+            Assert.Equal(1, late, "the stuck one is reported");
+            Assert.True(w.ElapsedMilliseconds < 2500, "the deadline holds: " + w.ElapsedMilliseconds + " ms");
         }
 
         [Test]

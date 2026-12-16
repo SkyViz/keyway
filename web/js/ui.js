@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// @ts-check  (documentation only until tsc runs in CI)
+// @ts-check  (checked by tsc in CI: console/tsconfig.json)
 // Shared pieces: tables, confirmation dialogs, notices, times, fingerprints, states and empty states.
 "use strict";
 import { el, icon, bitting, $ } from "./dom.js";

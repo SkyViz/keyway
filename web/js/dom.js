@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// @ts-check  (documentation only: nothing runs tsc on these files yet, see docs/panel/round-6-tally.md vote 7)
+// @ts-check  (checked by tsc in CI: console/tsconfig.json)
 // DOM helpers. Everything on screen is built with createElement / createElementNS and textContent, never from HTML
 // strings, so server data can't become markup. Attributes go through an allow-list; event handlers are functions.
 "use strict";

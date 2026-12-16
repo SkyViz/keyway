@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# Keeps the SHA-pinned actions (panel round 6, R7) and the one NuGet package, BouncyCastle (added in vote 12), current.
+# On since 2026-12-16.
+# Each ecosystem's updates come as ONE grouped pull request a month, because every pull request runs CI with the
+# Windows job (about 26 Actions minutes). Merging stays a person's decision; nothing here merges on its own.
+# Before merging: every new action SHA resolves to the tag in its comment (gh api repos/OWNER/REPO/commits/TAG), and a
+# BouncyCastle bump also updates its version in LICENSES/README.md and docs/decisions/0007-cross-platform.md after
+# checking the package's author and nuget.org signatures (dotnet nuget verify).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: nuget
+    directory: /src/Keyway.Crypto.Bc
+    schedule:
+      interval: monthly
+    groups:
+      nuget:
+        patterns: ["*"]

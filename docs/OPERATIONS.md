@@ -67,6 +67,8 @@ and `keyway-server status` shows how close each limit is, under `margins`.
 | `siem.syslog` | policy | | `udp://`, `tcp://`, `tls://`, `relp://` or `relps://` HOST:PORT |
 | `siem.maxLagMinutes` | policy | 15 | Alert and audit (`siem.lag`) when the export falls this far behind the audit log |
 | `siem.maxMessageBytes` | policy | 8192 | RELP messages are cut to this size (details first) |
+| `siem.https` | policy | | An `https://` URL that takes POSTed JSON arrays (plain `http://` only to localhost) |
+| `siem.tokenEnv` | policy | | NAME of the server environment variable that holds the HTTPS bearer token. It must be exactly `KEYWAY_SIEM_<ORG>_TOKEN` (the organization id upper-cased, `-` as `_`, e.g. `KEYWAY_SIEM_ACME_EU_TOKEN`; the default organization may also use `KEYWAY_SIEM_TOKEN`), so one organization cannot send another one's secret, or any other server variable, to its collector (vote 12) |
 
 - RELP runs one session with up to 32 messages in flight. The cursor moves only past messages the collector
   acknowledged with 200. A refusal, a timeout (connect 10 s, answer 30 s), `serverclose` or an answer out of order
@@ -85,7 +87,8 @@ and `keyway-server status` shows how close each limit is, under `margins`.
   lines that look like Keyway's. Firewall the collector's port to the Keyway server's address, and use the signed
   audit log (`audit verify`, F55) as the record of truth. A Keyway client certificate for relps is a later item.
 - When a policy edit moves the export to another collector, or the server stops, Keyway ends the idle session with
-  RELP `close` (and a TLS close_notify for `relps://`).
+  RELP `close` (and a TLS close_notify for `relps://`). At shutdown every organization's export closes at the same
+  time, within 10 s in total, so the server stop fits the 20 s service limit; one still closing after that is logged.
 - Tested against rsyslog `imrelp` in the CI ubuntu job (`tools/relp-interop.sh`): `relp://` and `relps://`,
   a collector outage and restart with nothing lost, and refused certificates (another name, an untrusted CA). CI
   installs whatever rsyslog Ubuntu ships (8.2512 on 2026-12-16); the run log names the version each time.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// @ts-check  (documentation only until tsc runs in CI)
+// @ts-check  (checked by tsc in CI: console/tsconfig.json)
 // The web app's only way to the server: same-origin POST with the X-Keyway header and the SameSite=Strict cookie.
 // The server checks the session's role on every call (vote 9); a refusal comes back as an error like any other.
 "use strict";

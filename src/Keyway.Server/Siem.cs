@@ -349,6 +349,40 @@ namespace Keyway.Server
 
         static JsonObject Trim(JsonObject e) { JsonObject c = (JsonObject)e.DeepClone(); c.Remove("details"); c["truncated"] = true; return c; }
 
+        /// Disposes each item on its own thread and waits for all of them until one shared deadline; returns how many were
+        /// still running at the deadline. An item that throws is logged and does not hold up the others (vote 12, P4).
+        public static int DisposeSideBySide(IList<IDisposable> items, int deadlineMs)
+        {
+            var closing = new List<Thread>();
+            foreach (IDisposable d in items)
+            {
+                IDisposable g = d;
+                var t = new Thread(delegate () { try { g.Dispose(); } catch (Exception ex) { Log.Warn("SIEM export stop: " + ex.Message); } }) { IsBackground = true, Name = "siem-stop" };
+                t.Start(); closing.Add(t);
+            }
+            DateTime until = DateTime.UtcNow.AddMilliseconds(deadlineMs);
+            int late = 0;
+            foreach (Thread t in closing)
+            {
+                TimeSpan left = until - DateTime.UtcNow;
+                if (!t.Join(left > TimeSpan.Zero ? left : TimeSpan.Zero)) late++;
+            }
+            return late;
+        }
+
+        /// The one environment variable a tenant's siem.tokenEnv may name (panel vote 12, P1): KEYWAY_SIEM_<ORG>_TOKEN, the
+        /// tenant id upper-cased with '-' as '_'. Without a limit a tenant admin could name any server variable (another
+        /// tenant's token, a cloud key) and have it sent to a collector they choose. An exact name, not a prefix: with a
+        /// prefix, "acme" could read "acme-eu"'s KEYWAY_SIEM_ACME_EU_TOKEN (vote 14). Tenant ids are [a-z0-9-]
+        /// (ControlServer.CreateTenant), so the mapping is one-to-one. The default tenant may also use KEYWAY_SIEM_TOKEN,
+        /// the name the docs used before; no tenant id maps to it.
+        public static string TokenEnvFor(string tenant) { return "KEYWAY_SIEM_" + tenant.ToUpperInvariant().Replace('-', '_') + "_TOKEN"; }
+        public static bool TokenEnvAllowed(string tenant, string name)
+        {
+            if (string.IsNullOrEmpty(tenant) || string.IsNullOrEmpty(name)) return false;
+            return name == TokenEnvFor(tenant) || (tenant == "default" && name == "KEYWAY_SIEM_TOKEN");
+        }
+
         void SendHttps(PolicySiem s, List<JsonObject> batch)
         {
             JsonArray a = new JsonArray();
@@ -357,6 +391,7 @@ namespace Keyway.Server
             m.Content = new StringContent(a.ToJsonString(), Encoding.UTF8, "application/json");
             if (s.TokenEnv != null)
             {
+                if (!TokenEnvAllowed(tenant, s.TokenEnv)) throw new InvalidOperationException("siem.tokenEnv " + s.TokenEnv + " is not one this tenant may use: it must be " + TokenEnvFor(tenant));
                 string tok = Environment.GetEnvironmentVariable(s.TokenEnv);
                 if (string.IsNullOrEmpty(tok)) throw new InvalidOperationException("environment variable " + s.TokenEnv + " (siem.tokenEnv) is not set on the server");
                 m.Headers.TryAddWithoutValidation("Authorization", "Bearer " + tok);
@@ -450,6 +485,17 @@ namespace Keyway.Server
         public SiemForwarder SiemFor(string tenant)
  { lock (siem) { SiemForwarder f; return siem.TryGetValue(tenant, out f) ? f : null; } }
 
-        void StopSiem() { lock (siem) { foreach (SiemForwarder f in siem.Values) f.Dispose(); siem.Clear(); } }
+        /// Each forwarder can take up to about 9 s to stop (3 s for its export thread, then a graceful RELP close and TLS
+        /// close_notify), so they stop side by side: shutdown waits for the slowest tenant, not the sum (panel vote 11).
+        /// Called after stop is set, so EnsureSiem creates no new forwarder once the list is taken. The 10 s deadline keeps
+        /// the whole server stop inside the 20 s service limit (vote 12). A forwarder still closing after it only loses its
+        /// graceful close: a standby taking over may then resend a few entries (at-least-once), never lose one.
+        void StopSiem()
+        {
+            List<SiemForwarder> all;
+            lock (siem) { all = siem.Values.ToList(); siem.Clear(); }
+            int late = SiemForwarder.DisposeSideBySide(all.Cast<IDisposable>().ToList(), 10000);
+            if (late > 0) Log.Warn("SIEM export: " + late + " of " + all.Count + " tenants did not close their collector session within 10 s at shutdown");
+        }
     }
 }

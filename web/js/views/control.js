@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// @ts-check  (documentation only until tsc runs in CI)
+// @ts-check  (checked by tsc in CI: console/tsconfig.json)
 // Sessions, Access (the policy), Approvals and Enroll.
 "use strict";
 import { el, icon } from "../dom.js";
@@ -42,7 +42,7 @@ export const access = {
     const ta = /** @type {HTMLTextAreaElement} */ (el("textarea", { class: "code", spellcheck: "false", "aria-label": "Policy JSON", rows: 24 }));
     ta.value = d.policy.json;
     const result = el("p", { class: "result", "aria-live": "polite" });
-    const say = (/** @type {string} */ t, /** @type {string} */ k) => { result.replaceChildren(state(t, k)); };
+    const say = (/** @type {string} */ t, /** @type {"ok"|"bad"|"warn"|"idle"} */ k) => { result.replaceChildren(state(t, k)); };
     const lines = el("span", { class: "muted mono" }, lineCount(ta.value));
     ta.addEventListener("input", () => { lines.textContent = lineCount(ta.value); result.replaceChildren(); });
     const check = () => guard(async () => { const r = await rpc("policy.check", { json: ta.value }); say("Valid: " + num(r.resources) + " resources, " + num(r.rules) + " rules", "ok"); });

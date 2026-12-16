@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// @ts-check  (documentation only until tsc runs in CI)
+// @ts-check  (checked by tsc in CI: console/tsconfig.json)
 // Vote 9: the user panel. "My account" (two-factor, SSH keys, my devices) and "My access" (what I can reach, my requests,
 // my live sessions, my activity). Every call is a me.* method, which the server answers about the signed-in person only.
 "use strict";
