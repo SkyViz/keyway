@@ -32,6 +32,7 @@ namespace Keyway.Server
         readonly Func<PolicySiem> settings;
         readonly Action<string> alert;
         readonly HttpClient http = new HttpClient();
+        readonly Thread worker;
         readonly object wake = new object();
         volatile bool stop, pending;
         long offset;
@@ -51,7 +52,7 @@ namespace Keyway.Server
             long saved;
             if (File.Exists(cursorPath) && long.TryParse(File.ReadAllText(cursorPath).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out saved)) offset = saved;
             else { offset = File.Exists(auditPath) ? new FileInfo(auditPath).Length : 0; SaveCursor(); }
-            Thread t = new Thread(Loop); t.IsBackground = true; t.Name = "kw-siem-" + tenant; t.Start();
+            worker = new Thread(Loop); worker.IsBackground = true; worker.Name = "kw-siem-" + tenant; worker.Start();
         }
 
         public void Wake() { lock (wake) { pending = true; Monitor.Pulse(wake); } }
@@ -145,7 +146,9 @@ namespace Keyway.Server
                         Interlocked.Increment(ref Failures);
                         Log.Debug("siem: " + ex.Message);
                         Close();
-                        if (Failures % 20 == 1) alert("SIEM export failing (entries wait in the audit log): " + ex.GetBaseException().Message);
+                        string why = ex.GetBaseException().Message;
+                        if (why.Contains("Revocation")) why += " (the collector's certificate must name a CRL or OCSP responder this server can reach; see OPERATIONS.md, SIEM export)";
+                        if (Failures % 20 == 1) alert("SIEM export failing (entries wait in the audit log): " + why);
                         for (int i = 0; i < backoff * 10 && !stop; i++) Thread.Sleep(100);
                         backoff = Math.Min(backoff * 2, 30);
                         break;
@@ -335,7 +338,7 @@ namespace Keyway.Server
             Stream st = relp;
             if (st != null && graceful)
             {
-                try { relpTcp.ReceiveTimeout = 2000; RelpSend("close", ""); relp.Flush(); string d; RelpReadRsp(out d); } catch (Exception) { }
+                try { relpTcp.ReceiveTimeout = 2000; relpTcp.SendTimeout = 2000; RelpSend("close", ""); relp.Flush(); string d; RelpReadRsp(out d); } catch (Exception) { }
                 SslStream ssl = st as SslStream;
                 if (ssl != null) try { ssl.ShutdownAsync().Wait(2000); } catch (Exception) { }
             }
@@ -370,7 +373,14 @@ namespace Keyway.Server
             stream = null; tcp = null; udp = null; connectedTo = null;
         }
 
-        public void Dispose() { stop = true; Wake(); RelpClose(true); Close(); http.Dispose(); }
+        /// The export thread owns the RELP stream: wait for it to stop before closing, so "close" never shares the stream
+        /// with a batch in flight. If it does not stop in time (stuck in network I/O), the session is just dropped.
+        public void Dispose()
+        {
+            stop = true; Wake();
+            bool idle = Thread.CurrentThread == worker || worker.Join(3000);
+            RelpClose(idle); Close(); http.Dispose();
+        }
     }
 
     public sealed partial class KeywayServer

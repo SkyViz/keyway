@@ -81,10 +81,14 @@ and `keyway-server status` shows how close each limit is, under `margins`.
   `module(load="imrelp" tls.tlslib="openssl")`, then `input(type="imrelp" port="2514" tls="on" tls.cacert=...
   tls.mycert=... tls.myprivkey=...)`. The default GnuTLS backend with a certificate asks for a client certificate and
   refuses Keyway ("peer did not provide a certificate").
+- Without a client certificate the collector cannot tell who is sending, so anything that reaches its port can add
+  lines that look like Keyway's. Firewall the collector's port to the Keyway server's address, and use the signed
+  audit log (`audit verify`, F55) as the record of truth. A Keyway client certificate for relps is a later item.
 - When a policy edit moves the export to another collector, or the server stops, Keyway ends the idle session with
   RELP `close` (and a TLS close_notify for `relps://`).
-- Tested against rsyslog 8.2512 `imrelp` in the CI ubuntu job (`tools/relp-interop.sh`): `relp://` and `relps://`,
-  a collector outage and restart with nothing lost, and refused certificates (another name, an untrusted CA).
+- Tested against rsyslog `imrelp` in the CI ubuntu job (`tools/relp-interop.sh`): `relp://` and `relps://`,
+  a collector outage and restart with nothing lost, and refused certificates (another name, an untrusted CA). CI
+  installs whatever rsyslog Ubuntu ships (8.2512 on 2026-12-16); the run log names the version each time.
 - `status` → `margins.siem` shows `behindSeconds`, `sent` and `failures`.
 
 ## SSO allow-lists (R5)

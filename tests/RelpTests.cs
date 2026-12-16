@@ -166,7 +166,7 @@ namespace Keyway.Tests
                     WaitFor(delegate { return fw.Offset == new FileInfo(audit).Length; }, "second batch to b", 20);
                     lock (a) Assert.Equal(1, a.Closes, "the old collector got close");
                     lock (b) Assert.Equal("4,5", string.Join(",", b.Got), "the new collector got the rest");
-                    Assert.Equal(0, b.Closes, "the new session is still open");
+                    lock (b) Assert.Equal(0, b.Closes, "the new session is still open");
                 }
                 lock (b) Assert.Equal(1, b.Closes, "shutdown ends it with close too");
             }
