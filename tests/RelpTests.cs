@@ -204,14 +204,15 @@ namespace Keyway.Tests
         [Test]
         public static void GeneratedCertificateHasTheRightShape()
         {
-            // Vote 13: ECDSA P-256, CN=keyway-siem-ORG, clientAuth, digitalSignature, not a CA, valid from an hour ago for
-            // two years; the key never in the clear on Windows; rotate stages, activate swaps.
+            // Vote 13: ECDSA P-256, clientAuth, digitalSignature, not a CA, valid from an hour ago for
+            // two years; the key never in the clear on Windows; rotate stages, activate swaps. Vote 15: a random name per
+            // certificate, CN=keyway-siem-<8 hex>, never the org id.
             string dir = TestDir.New("siem-cert");
             SiemClientCert st = new SiemClientCert(dir, "acme");
             Assert.True(st.Ensure() && !st.Ensure(), "made once");
             using (X509Certificate2 c = st.Read(false))
             {
-                Assert.Equal("CN=keyway-siem-acme", c.Subject, "subject");
+                Assert.True(System.Text.RegularExpressions.Regex.IsMatch(c.Subject, "^CN=keyway-siem-[0-9a-f]{8}$") && !c.Subject.Contains("acme"), "a random name, not the org: " + c.Subject);
                 Assert.True(c.GetECDsaPublicKey().KeySize == 256, "P-256");
                 X509EnhancedKeyUsageExtension eku = c.Extensions.OfType<X509EnhancedKeyUsageExtension>().Single();
                 Assert.True(eku.EnhancedKeyUsages.Cast<Oid>().Single().Value == "1.3.6.1.5.5.7.3.2", "clientAuth only");

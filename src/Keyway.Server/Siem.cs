@@ -546,7 +546,9 @@ namespace Keyway.Server
                 bool first; lock (siemCertAlerted) first = siemCertAlerted.Add(tenant + "|unreadable");
                 if (first)
                 {
-                    Audit.Append(tenant, "keyway", "siem.clientcert.unreadable", null, "failed", O("error", ex.Message));
+                    string subj = null, sha1 = null;   // the certificate file is usually readable when its key is not
+                    try { using (X509Certificate2 pem = SiemCertStore(tenant).Read(false)) if (pem != null) { subj = pem.Subject; sha1 = SiemClientCert.Sha1(pem); } } catch (Exception) { }
+                    Audit.Append(tenant, "keyway", "siem.clientcert.unreadable", null, "failed", O("error", ex.Message, "subject", subj, "sha1", sha1));
                     string why = ex.Message;
                     ThreadPool.QueueUserWorkItem(delegate { Alert(tenant, "SIEM export stopped: " + why, null); });   // webhooks off this thread
                 }
@@ -586,18 +588,20 @@ namespace Keyway.Server
                 {
                     case "show":
                         if (st.Ensure()) using (X509Certificate2 c = st.Read(false))
-                            Audit.Append(tenant, actor, "siem.clientcert.create", tenant, "ok", O("sha256", SiemClientCert.Sha256(c)));
+                            Audit.Append(tenant, actor, "siem.clientcert.create", tenant, "ok", O("subject", c.Subject, "sha1", SiemClientCert.Sha1(c), "sha256", SiemClientCert.Sha256(c)));
                         break;
                     case "rotate":
                         st.Rotate();
                         using (X509Certificate2 a = st.Read(false)) using (X509Certificate2 n = st.Read(true))
                             Audit.Append(tenant, actor, n == null ? "siem.clientcert.create" : "siem.clientcert.rotate", tenant, "ok",
-                                O("sha256", SiemClientCert.Sha256(a), "next", n == null ? null : SiemClientCert.Sha256(n)));
+                                O("subject", a.Subject, "sha1", SiemClientCert.Sha1(a), "sha256", SiemClientCert.Sha256(a),
+                                  "nextSubject", n == null ? null : n.Subject, "nextSha1", n == null ? null : SiemClientCert.Sha1(n), "next", n == null ? null : SiemClientCert.Sha256(n)));
                         break;
                     case "activate":
                         st.Activate();
                         using (X509Certificate2 a = st.Read(false))
-                            Audit.Append(tenant, actor, "siem.clientcert.activate", tenant, "ok", O("sha256", SiemClientCert.Sha256(a), "previous", before == null ? null : SiemClientCert.Sha256(before)));
+                            Audit.Append(tenant, actor, "siem.clientcert.activate", tenant, "ok", O("subject", a.Subject, "sha1", SiemClientCert.Sha1(a), "sha256", SiemClientCert.Sha256(a),
+                                "previousSubject", before == null ? null : before.Subject, "previousSha1", before == null ? null : SiemClientCert.Sha1(before), "previous", before == null ? null : SiemClientCert.Sha256(before)));
                         SiemCertChanged(tenant);
                         break;
                     default:
@@ -622,8 +626,8 @@ namespace Keyway.Server
                     if (left > at) continue;
                     bool first; lock (siemCertAlerted) first = siemCertAlerted.Add(tenant + "|" + SiemClientCert.Sha1(c) + "|" + at);
                     if (!first) break;
-                    Audit.Append(tenant, "keyway", "siem.clientcert.expiring", tenant, "failed", O("daysLeft", left, "sha256", SiemClientCert.Sha256(c)));
-                    Alert(tenant, "SIEM client certificate " + (left < 0 ? "has expired" : "expires in " + left + " day(s)") +
+                    Audit.Append(tenant, "keyway", "siem.clientcert.expiring", tenant, "failed", O("daysLeft", left, "subject", c.Subject, "sha1", SiemClientCert.Sha1(c), "sha256", SiemClientCert.Sha256(c)));
+                    Alert(tenant, "SIEM client certificate " + c.Subject + " (SHA-1 " + SiemClientCert.Sha1(c) + ") " + (left < 0 ? "has expired" : "expires in " + left + " day(s)") +
                         ": run `keyway-server siem client-cert rotate`, add the new fingerprint to the collector, then `activate`", null);
                     break;
                 }
@@ -636,7 +640,8 @@ namespace Keyway.Server
         {
             SiemClientCert st = SiemCertStore(tenant);
             using (X509Certificate2 a = st.Read(false)) using (X509Certificate2 n = st.Read(true))
-                return a == null ? null : O("sha1", SiemClientCert.Sha1(a), "daysLeft", SiemClientCert.DaysLeft(a), "pendingSha1", n == null ? null : SiemClientCert.Sha1(n),
+                return a == null ? null : O("subject", a.Subject, "sha1", SiemClientCert.Sha1(a), "daysLeft", SiemClientCert.DaysLeft(a),
+                    "pendingSubject", n == null ? null : n.Subject, "pendingSha1", n == null ? null : SiemClientCert.Sha1(n),
                     "keyUnreadable", Unreadable(tenant));
         }
         public SiemForwarder SiemFor(string tenant)

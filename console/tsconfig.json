@@ -9,6 +9,7 @@
     "moduleResolution": "bundler",
     "lib": ["es2022", "dom", "dom.iterable"],
     "strict": false,
+    "strictNullChecks": true,
     "noImplicitThis": true,
     "skipLibCheck": true
   },

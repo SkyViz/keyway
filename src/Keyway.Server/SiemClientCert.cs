@@ -2,6 +2,7 @@
 // Vote 13: the client certificate Keyway shows a SIEM collector on relps:// and tls://, so the collector (rsyslog imrelp
 // with tls.authmode="fingerprint" and tls.permittedPeer) accepts only this server's export for this organization.
 // One per organization: with a shared certificate, one organization's export could reach another's collector.
+// The name is random (vote 15); `siem client-cert show`, `status` and the signed audit log map it back to the organization.
 // Files, in the organization's folder (deleted and backed up with it):
 //   siem-client.pem / siem-client.key            the active certificate (PEM, plain) and its key (KeyFile: DPAPI on
 //   siem-client-next.pem / siem-client-next.key  Windows, 0600 elsewhere); the staged one from `rotate`, until `activate`
@@ -36,14 +37,15 @@ namespace Keyway.Server
             return File.Exists(pem) ? X509Certificate2.CreateFromPem(File.ReadAllText(pem)) : null;
         }
 
-        /// Makes a key and a self-signed certificate: ECDSA P-256, CN=keyway-siem-ORG, clientAuth, digitalSignature,
+        /// Makes a key and a self-signed certificate: ECDSA P-256, CN=keyway-siem-<8 random hex> (vote 15: new for each
+        /// certificate, from the CSPRNG, never from the org id, so TLS 1.2 does not show the org name), clientAuth, digitalSignature,
         /// valid from an hour ago (clock skew) for ValidDays.
         void Make(bool next)
         {
             Directory.CreateDirectory(dir);
             using (ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256))
             {
-                CertificateRequest req = new CertificateRequest(new X500DistinguishedName("CN=keyway-siem-" + tenant), key, HashAlgorithmName.SHA256);
+                CertificateRequest req = new CertificateRequest(new X500DistinguishedName("CN=keyway-siem-" + Convert.ToHexString(Bin.Random(4)).ToLowerInvariant()), key, HashAlgorithmName.SHA256);
                 req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
                 req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
                 OidCollection eku = new OidCollection(); eku.Add(new Oid("1.3.6.1.5.5.7.3.2", "Client Authentication"));

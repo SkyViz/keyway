@@ -444,13 +444,9 @@ namespace Keyway.Tests
                 WaitFor(delegate { return took; }, "standby took over");
                 JsonArray nodes = (JsonArray)standby.AdminRpc("default", "t", true, "nodes.list", null);
                 Assert.True(nodes.Any(x => (string)x["name"] == "zoe-pc"), "state carried over");
-                using (IDisposable close = null)
-                {
-                    IDisposable cl;
-                    Stream s = Transport.Open("127.0.0.1:1,127.0.0.1:" + standby.ControlPort, 3000, out cl);
-                    Assert.True(s != null, "a client with both addresses reaches the standby");
-                    cl.Dispose();
-                }
+                IDisposable cl;
+                Stream s = Transport.Open("127.0.0.1:1,127.0.0.1:" + standby.ControlPort, 3000, out cl);
+                using (cl) Assert.True(s != null, "a client with both addresses reaches the standby");
             }
             finally { standby.Dispose(); }
         }
@@ -705,7 +701,11 @@ namespace Keyway.Tests
                 JsonNode r = Admin("siem.clientcert", null);
                 string first = (string)r["active"]["sha1"];
                 Assert.True((long)r["active"]["daysLeft"] >= 728 && (long)r["active"]["daysLeft"] <= 730, "two years: " + r["active"]["daysLeft"]);
-                Assert.True(((string)r["active"]["subject"]).Contains("CN=keyway-siem-default"), "per organization");
+                string name1 = (string)r["active"]["subject"];
+                Assert.True(System.Text.RegularExpressions.Regex.IsMatch(name1, "^CN=keyway-siem-[0-9a-f]{8}$") && !name1.Contains("default"), "vote 15: a random name, not the org: " + name1);
+                JsonNode made = ((JsonArray)Admin("audit.list", J("{\"limit\":200}"))).Last(x => (string)x["action"] == "siem.clientcert.create");
+                Assert.True((string)made["details"]["subject"] == name1 && (string)made["details"]["sha1"] == first, "the audit entry maps the name and SHA-1 to the organization");
+                Assert.True((string)Admin("status", null)["margins"]["siem"]["clientCert"]["subject"] == name1, "status shows the name");
                 Assert.True(r["pending"] == null && (string)r["permittedPeer"] == "tls.permittedPeer=[\"SHA1:" + first + "\"]", "the rsyslog line: " + r["permittedPeer"]);
                 Assert.Equal(first, (string)Admin("siem.clientcert", J("{\"action\":\"show\"}"))["active"]["sha1"], "show does not make another");
                 Assert.Equal(1, AuditCount("siem.clientcert.create"), "created once");
@@ -713,6 +713,7 @@ namespace Keyway.Tests
                 r = Admin("siem.clientcert", J("{\"action\":\"rotate\"}"));
                 string next = (string)r["pending"]["sha1"];
                 Assert.True(next != first && (string)r["active"]["sha1"] == first, "rotate stages; the active one keeps working");
+                Assert.True((string)r["pending"]["subject"] != name1 && System.Text.RegularExpressions.Regex.IsMatch((string)r["pending"]["subject"], "^CN=keyway-siem-[0-9a-f]{8}$"), "rotate gives the new certificate a new name");
                 Assert.Equal("tls.permittedPeer=[\"SHA1:" + first + "\",\"SHA1:" + next + "\"]", (string)r["permittedPeer"], "both, for the overlap");
                 Assert.True(Audited("siem.clientcert.rotate", "ok"), "rotate audited");
                 r = Admin("siem.clientcert", J("{\"action\":\"activate\"}"));
@@ -733,7 +734,7 @@ namespace Keyway.Tests
                 Assert.Equal(0, AuditCount("siem.clientcert.expiring"), "no warning two years out");
                 At(700 * 1440.0, delegate { srv.MonitorOnce(); srv.MonitorOnce(); });
                 Assert.Equal(1, AuditCount("siem.clientcert.expiring"), "30 days: one warning, not one per check");
-                lock (hooks) Assert.True(hooks.Any(h => h.Contains("SIEM client certificate expires in")), "and alerted");
+                lock (hooks) Assert.True(hooks.Any(h => h.Contains("SIEM client certificate CN=keyway-siem-") && h.Contains("expires in") && h.Contains(next)), "and alerted, naming the certificate and its SHA-1");
                 At(725 * 1440.0, delegate { srv.MonitorOnce(); });
                 Assert.Equal(2, AuditCount("siem.clientcert.expiring"), "7 days: a second one");
                 At(729.5 * 1440.0, delegate { srv.MonitorOnce(); srv.MonitorOnce(); });
