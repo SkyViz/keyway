@@ -152,7 +152,8 @@ namespace Keyway.Tests
                 Assert.Equal(1, f.Opens, "one session (windowed, 32 in flight)");
                 lock (f) Assert.True(f.Raw[0].StartsWith("<109>1 "), "bare RFC 5424 (no octet-count prefix): " + f.Raw[0].Substring(0, 12));
                 lock (f) Assert.True(Encoding.UTF8.GetByteCount(f.Raw[75]) <= 8192, "an oversized entry is cut to 8 KB, not refused forever");
-                Assert.Equal(0L, fw.BehindSince, "caught up");
+                // The loop moves Offset a moment before it clears BehindSince: wait for it (failed once on a slow Windows runner).
+                WaitFor(delegate { return fw.BehindSince == 0; }, "caught up", 10);
             }
         }
 
