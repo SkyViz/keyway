@@ -688,6 +688,57 @@ namespace Keyway.Tests
                 Assert.True(Assert.Throws<UserFacingException>(delegate { s.CheckServeConfig(); }, "5 s is refused").Message.Contains("15 to 600"), "the message names the range");
         }
 
+        static int AuditCount(string action) { return ((JsonArray)Admin("audit.list", J("{\"limit\":200}"))).Count(x => (string)x["action"] == action); }
+
+        [Test]
+        public static void O21_SiemClientCertificate()
+        {
+            // Vote 13: made at policy set (so it can be pinned before the first export), staged rotation, audited, shown
+            // in status, and warned about at 30, 7 and 1 days, once each.
+            Assert.Throws<UserFacingException>(delegate { SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"syslog\": \"relp://127.0.0.1:1\", \"clientCert\": \"generated\" }"); }, "clientCert needs tls:// or relps://");
+            SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"syslog\": \"relps://127.0.0.1:1\", \"clientCert\": \"generated\" }");
+            try
+            {
+                Assert.True(Audited("siem.clientcert.create", "ok"), "made at policy set");
+                JsonNode r = Admin("siem.clientcert", null);
+                string first = (string)r["active"]["sha1"];
+                Assert.True((long)r["active"]["daysLeft"] >= 728 && (long)r["active"]["daysLeft"] <= 730, "two years: " + r["active"]["daysLeft"]);
+                Assert.True(((string)r["active"]["subject"]).Contains("CN=keyway-siem-default"), "per organization");
+                Assert.True(r["pending"] == null && (string)r["permittedPeer"] == "tls.permittedPeer=[\"SHA1:" + first + "\"]", "the rsyslog line: " + r["permittedPeer"]);
+                Assert.Equal(first, (string)Admin("siem.clientcert", J("{\"action\":\"show\"}"))["active"]["sha1"], "show does not make another");
+                Assert.Equal(1, AuditCount("siem.clientcert.create"), "created once");
+
+                r = Admin("siem.clientcert", J("{\"action\":\"rotate\"}"));
+                string next = (string)r["pending"]["sha1"];
+                Assert.True(next != first && (string)r["active"]["sha1"] == first, "rotate stages; the active one keeps working");
+                Assert.Equal("tls.permittedPeer=[\"SHA1:" + first + "\",\"SHA1:" + next + "\"]", (string)r["permittedPeer"], "both, for the overlap");
+                Assert.True(Audited("siem.clientcert.rotate", "ok"), "rotate audited");
+                r = Admin("siem.clientcert", J("{\"action\":\"activate\"}"));
+                Assert.True((string)r["active"]["sha1"] == next && r["pending"] == null, "activate switches");
+                Assert.True(Audited("siem.clientcert.activate", "ok"), "activate audited");
+                Assert.Throws<UserFacingException>(delegate { Admin("siem.clientcert", J("{\"action\":\"activate\"}")); }, "nothing staged");
+                string keyFile = Path.Combine(data, "tenants", "default", "siem-client.key");
+                Assert.False(File.ReadAllText(keyFile).Contains("pkcs8"), "the key file is not plain JSON");
+                Assert.False(Directory.GetFiles(Path.Combine(data, "tenants", "default")).Any(x => x.Contains("siem-client-next")), "no staged files left");
+
+                Admin("status", null);
+                WaitFor(delegate { return srv.SiemFor("default") != null; }, "the forwarder");
+                JsonNode cc = Admin("status", null)["margins"]["siem"]["clientCert"];
+                Assert.True(cc != null && (string)cc["sha1"] == next && (long)cc["daysLeft"] >= 728, "status shows it: " + (cc == null ? "null" : cc.ToJsonString()));
+
+                srv.MonitorOnce();
+                Assert.Equal(0, AuditCount("siem.clientcert.expiring"), "no warning two years out");
+                At(700 * 1440.0, delegate { srv.MonitorOnce(); srv.MonitorOnce(); });
+                Assert.Equal(1, AuditCount("siem.clientcert.expiring"), "30 days: one warning, not one per check");
+                lock (hooks) Assert.True(hooks.Any(h => h.Contains("SIEM client certificate expires in")), "and alerted");
+                At(725 * 1440.0, delegate { srv.MonitorOnce(); });
+                Assert.Equal(2, AuditCount("siem.clientcert.expiring"), "7 days: a second one");
+                At(729.5 * 1440.0, delegate { srv.MonitorOnce(); srv.MonitorOnce(); });
+                Assert.Equal(3, AuditCount("siem.clientcert.expiring"), "1 day: a third, and no more");
+            }
+            finally { SetPolicy(Window(-1, 1), null); }
+        }
+
         [Test]
         public static void O99_Shutdown()
         {
