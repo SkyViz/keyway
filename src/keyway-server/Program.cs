@@ -62,6 +62,8 @@ Admin (uses DATA/root.key; the server must be running)        common options: [-
   sync github
   admins set USER[,USER...]
   console-token
+  siem client-cert [show|rotate|activate] [--pem]   the organization's SIEM client certificate for tls:// and relps://
+                                         (show makes one if there is none; rotate stages a new one, activate switches)
   tenants list | tenants create ID [--name NAME]
   rpc METHOD [JSON]
 
@@ -439,6 +441,10 @@ Offline tools
                 else method = "relays.list";
                 break;
             case "sync": method = "sync.github"; break;
+            case "siem":
+                if (sub != "client-cert") throw new UserFacingException("Usage: siem client-cert [show|rotate|activate] [--pem]", "");
+                method = "siem.clientcert"; p["action"] = a[2] ?? "show";
+                break;
             case "console-token": method = "console.token"; break;
             case "admins":
                 {
@@ -480,6 +486,25 @@ Offline tools
                 {
                     Console.WriteLine((bool)r["ok"] ? "audit log intact: " + r["entries"] + " entries, chain and signatures verified" : "AUDIT LOG TAMPERED: " + r["problem"]);
                     return (bool)r["ok"] ? 0 : 4;
+                }
+                else if (method == "siem.clientcert")
+                {
+                    // Vote 13: what the operator pastes into rsyslog. The key itself never leaves the server.
+                    JsonObject act = r["active"] as JsonObject, next = r["pending"] as JsonObject;
+                    if (a.Has("pem"))   // only the PEM text, active then staged, ready to append to a CA file (OpenSSL imrelp)
+                    {
+                        foreach (JsonObject x in new JsonObject[] { act, next }) if (x != null) Console.Write((string)x["pem"] + "\n");
+                        return 0;
+                    }
+                    foreach (JsonObject x in new JsonObject[] { act, next })
+                    {
+                        if (x == null) continue;
+                        Console.WriteLine((x == act ? "Active" : "Staged (activate after pinning it)") + ": " + x["subject"]);
+                        Console.WriteLine("  SHA-1   " + x["sha1"]);
+                        Console.WriteLine("  SHA-256 " + x["sha256"] + "  (audit and inventory; imrelp pins SHA-1)");
+                        Console.WriteLine("  expires " + DateTimeOffset.FromUnixTimeSeconds((long)x["notAfter"]).UtcDateTime.ToString("u") + " (" + x["daysLeft"] + " days)");
+                    }
+                    Console.WriteLine("rsyslog imrelp input: tls.authmode=\"fingerprint\" " + r["permittedPeer"]);
                 }
                 else Cli.Print(r);
             }

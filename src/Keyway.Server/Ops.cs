@@ -221,6 +221,7 @@ namespace Keyway.Server
         void OpsMonitor(Tenant t, Policy pol, long now)
         {
             SiemMonitor(t.Id, pol);   // R4
+            try { SiemCertMonitor(t.Id, pol); } catch (Exception ex) { Log.Warn("SIEM client certificate check: " + ex.Message); }   // vote 13
             long silent = RunSilentSeconds(pol), deadline = RunDeadlineSeconds(pol);
             List<RunbookRun> sent;
             lock (St.Sync) sent = St.D.Runs.Where(x => x.TenantId == t.Id && x.Status == "sent" && x.SentAt > 0).ToList();

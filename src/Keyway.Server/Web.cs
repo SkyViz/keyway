@@ -40,7 +40,7 @@ namespace Keyway.Server
                 "runbook.run", "approvals.list", "approvals.decide", "audit.list", "whoami.roles" }) m[x] = RoleScoped;
             foreach (string x in new string[] { "status", "token.create", "sso.unbind", "sessions.watch", "policy.get", "policy.check", "policy.set",
                 "audit.verify", "mfa.enroll", "mfa.reset", "report.access", "runbook.list", "relays.add", "relays.list", "sync.github",
-                "console.token", "access.renew", "admins.set",
+                "console.token", "access.renew", "admins.set", "siem.clientcert",
                 "lock.attach", "nodes.expiry", "nodes.tag", "scim.token", "scim.users", "patch.rollout", "runbook.approve", "runbook.deny",
                 "apikey.create", "apikey.list", "apikey.revoke", "access.explain", "compliance.export", "secrets.set", "secrets.list", "secrets.delete" }) m[x] = RoleAdmin;
             return m;   // tenants.* are for the server operator only and are never reachable from the web

@@ -68,6 +68,7 @@ and `keyway-server status` shows how close each limit is, under `margins`.
 | `siem.maxLagMinutes` | policy | 15 | Alert and audit (`siem.lag`) when the export falls this far behind the audit log |
 | `siem.maxMessageBytes` | policy | 8192 | RELP messages are cut to this size (details first) |
 | `siem.https` | policy | | An `https://` URL that takes POSTed JSON arrays (plain `http://` only to localhost) |
+| `siem.clientCert` | policy | | `"generated"`: show the organization's own client certificate on `tls://` and `relps://` (vote 13) |
 | `siem.tokenEnv` | policy | | NAME of the server environment variable that holds the HTTPS bearer token. It must be exactly `KEYWAY_SIEM_<ORG>_TOKEN` (the organization id upper-cased, `-` as `_`, e.g. `KEYWAY_SIEM_ACME_EU_TOKEN`; the default organization may also use `KEYWAY_SIEM_TOKEN`), so one organization cannot send another one's secret, or any other server variable, to its collector (vote 12) |
 
 - RELP runs one session with up to 32 messages in flight. The cursor moves only past messages the collector
@@ -79,20 +80,51 @@ and `keyway-server status` shows how close each limit is, under `margins`.
   Keyway also checks that the collector's certificate is not revoked, and refuses it when it cannot find out
   (`RevocationStatusUnknown`). A certificate from a private CA therefore needs a CRL distribution point (or OCSP) that
   the server can reach. This applies to `tls://` too.
-- Keyway sends no client certificate. On rsyslog, load imrelp with the OpenSSL backend and leave `tls.authmode` unset:
-  `module(load="imrelp" tls.tlslib="openssl")`, then `input(type="imrelp" port="2514" tls="on" tls.cacert=...
-  tls.mycert=... tls.myprivkey=...)`. The default GnuTLS backend with a certificate asks for a client certificate and
-  refuses Keyway ("peer did not provide a certificate").
-- Without a client certificate the collector cannot tell who is sending, so anything that reaches its port can add
-  lines that look like Keyway's. Firewall the collector's port to the Keyway server's address, and use the signed
-  audit log (`audit verify`, F55) as the record of truth. A Keyway client certificate for relps is a later item.
+- **Client certificate (vote 13).** With `"clientCert": "generated"` (tls:// or relps:// only), the organization shows
+  its own certificate: ECDSA P-256, `CN=keyway-siem-ORG`, valid 2 years, made at `policy set` or by
+  `keyway-server siem client-cert [--tenant ID]`, which prints the line to pin. Its key is in the organization's folder
+  (`siem-client.key`: DPAPI on Windows, 0600 elsewhere) and is never printed. On rsyslog, use imrelp's default
+  GnuTLS backend:
+  ```
+  module(load="imrelp")
+  input(type="imrelp" port="2514" tls="on" tls.cacert="/etc/rsyslog.d/ca.pem" tls.mycert="/etc/rsyslog.d/collector.pem"
+        tls.myprivkey="/etc/rsyslog.d/collector.key" tls.authmode="fingerprint"
+        tls.permittedPeer=["SHA1:..."])   # the line `siem client-cert` prints
+  ```
+  With the OpenSSL backend (`tls.tlslib="openssl"`), librelp also checks the certificate chain in fingerprint mode and
+  refuses a self-signed client ("err 18: self-signed certificate"): append `keyway-server siem client-cert --pem` (only
+  the PEM; after `rotate` it prints both) to the `tls.cacert` file as well. Both setups are tested in CI.
+  librelp compares SHA-1 fingerprints only, so that is the form to pin (the CLI shows SHA-256 too). The collector then
+  refuses any other sender, so you no longer depend on the firewall alone; `audit verify` (F55) stays the record of truth.
+- **Rotation is staged.** `siem client-cert rotate` makes a second certificate and prints both fingerprints; put both in
+  `tls.permittedPeer` and reload rsyslog, then `siem client-cert activate`. The export closes its session and reconnects
+  with the new one, with no gap. Then remove the old fingerprint from `tls.permittedPeer` and reload rsyslog again, so the
+  old certificate (and the old key in older backups) is no longer accepted. Each step is audited (`siem.clientcert.create`,
+  `.rotate`, `.activate`, with SHA-256). If `activate` was interrupted, the export stops with "does not belong to its
+  certificate": run `activate` again. If you activated before pinning, pin the line `siem client-cert` prints now and
+  reload; RELP resends what waited, so nothing is lost.
+  Alerts and `siem.clientcert.expiring` audit entries come at 30, 7 and 1 days before expiry; there is no automatic
+  rotation, because a new fingerprint the collector does not know would stop the export.
+- **Restore on another host:** a Windows data folder restored elsewhere cannot unlock the DPAPI-protected key. The export
+  stops with an alert and a `siem.clientcert.unreadable` audit entry; Keyway never makes a new key by itself. Run
+  `rotate`, pin the new fingerprint, `activate`. On Windows the key is imported into the service account's key store
+  only while it is in use and removed at a clean stop. After a hard kill (the HA fence, a stop timeout) a DPAPI-protected
+  copy stays there: list such keys with `certutil -key` (machine scope) or `certutil -user -key`, and remove them with `-delkey`.
+- `tls://` syslog can show the certificate too (rsyslog `imtcp` with `streamDriver.authMode="x509/fingerprint"` and
+  `permittedPeer`), but only imrelp is tested against a real rsyslog; prefer `relps://`.
+- Without `clientCert`, Keyway sends no client certificate: then use imrelp's OpenSSL backend without `tls.authmode`
+  (`module(load="imrelp" tls.tlslib="openssl")`); the default GnuTLS backend with a certificate asks for a client
+  certificate and refuses Keyway ("peer did not provide a certificate"). Anything that reaches the port can then add
+  lines that look like Keyway's: firewall it to the Keyway server's address.
 - When a policy edit moves the export to another collector, or the server stops, Keyway ends the idle session with
   RELP `close` (and a TLS close_notify for `relps://`). At shutdown every organization's export closes at the same
   time, within 10 s in total, so the server stop fits the 20 s service limit; one still closing after that is logged.
 - Tested against rsyslog `imrelp` in the CI ubuntu job (`tools/relp-interop.sh`): `relp://` and `relps://`,
-  a collector outage and restart with nothing lost, and refused certificates (another name, an untrusted CA). CI
+  a collector outage and restart with nothing lost, refused certificates (another name, an untrusted CA), and the client
+  certificate against fingerprint auth on both backends (refused without it or with another pin; a staged rotation). CI
   installs whatever rsyslog Ubuntu ships (8.2512 on 2026-12-16); the run log names the version each time.
-- `status` → `margins.siem` shows `behindSeconds`, `sent` and `failures`.
+- `status` → `margins.siem` shows `behindSeconds`, `sent` and `failures`, and with a client certificate its SHA-1, days left
+  and any staged one (`clientCert`).
 
 ## SSO allow-lists (R5)
 

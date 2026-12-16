@@ -97,6 +97,8 @@ namespace Keyway.Core
                 if (Siem.MaxMessageBytes != 0 && (Siem.MaxMessageBytes < 1024 || Siem.MaxMessageBytes > 131072)) e.Add("siem.maxMessageBytes must be 0 (default 8192) or 1024 to 131072");
                 if (Siem.Https != null && !(Siem.Https.StartsWith("https://") || Siem.Https.StartsWith("http://127.0.0.1:") || Siem.Https.StartsWith("http://localhost:"))) e.Add("siem.https must be an https:// URL (plain http only to localhost)");
                 if (Siem.TokenEnv != null && !Regex.IsMatch(Siem.TokenEnv, "^[A-Z_][A-Z0-9_]{0,63}$")) e.Add("siem.tokenEnv is the NAME of an environment variable, e.g. KEYWAY_SIEM_TOKEN");
+                if (Siem.ClientCert != null && Siem.ClientCert != "generated") e.Add("siem.clientCert is \"generated\" (the organization's own client certificate) or absent");
+                if (Siem.ClientCert != null && !(Siem.Syslog != null && (Siem.Syslog.StartsWith("tls://") || Siem.Syslog.StartsWith("relps://")))) e.Add("siem.clientCert needs siem.syslog to be tls:// or relps://");
             }
             if (Commands != null && Commands.NeedApproval != null) foreach (string c in Commands.NeedApproval) if (string.IsNullOrWhiteSpace(c) || c.Length > 100) e.Add("commands.needApproval entries are runbook names or prefixes ending in *");
             if (Devices.EphemeralOfflineMinutes < 0 || Devices.EphemeralOfflineMinutes > 10080) e.Add("devices.ephemeralOfflineMinutes must be 0 (default 30) to 10080");
@@ -501,6 +503,7 @@ namespace Keyway.Core
         public string Syslog { get; set; } public string Https { get; set; } public string TokenEnv { get; set; }
         public int MaxLagMinutes { get; set; }       // R4: alert and audit (siem.lag) when the export trails the audit log this long (default 15)
         public int MaxMessageBytes { get; set; }     // R4: RELP messages are cut to this size (default 8192, rsyslog imrelp's default limit)
+        public string ClientCert { get; set; }       // vote 13: "generated" = show the organization's own client certificate on tls:// and relps://
     }
 
     public sealed class Subject

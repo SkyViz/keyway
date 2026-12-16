@@ -1108,6 +1108,7 @@ namespace Keyway.Server
                         if (np.Siem != null && np.Siem.TokenEnv != null && !SiemForwarder.TokenEnvAllowed(tenant, np.Siem.TokenEnv))
                             throw new UserFacingException("siem.tokenEnv must be " + SiemForwarder.TokenEnvFor(tenant) + (tenant == "default" ? " (or KEYWAY_SIEM_TOKEN)" : ""), "Each organization reads only its own KEYWAY_SIEM_<ORG>_TOKEN, so one organization cannot send another one's secret, or any other server variable, to its collector.");
                         if (method == "policy.check") return O("ok", true, "resources", np.Resources.Count, "rules", np.Rules.Count);
+                        if (np.Siem != null && np.Siem.ClientCert == "generated") SiemClientCertCall(tenant, actor, "show");   // vote 13: made before the first export, so it can be pinned
                         Files.WriteAtomicText(Path.Combine(TenantDir(tenant), "policy.json"), json);
                         lock (policies) policies[tenant] = np;
                         Audit.Append(tenant, actor, "policy.set", tenant, "ok", O("sha256", Bin.Hex(Bin.Sha256(Bin.Utf8(json))), "rules", np.Rules.Count));
@@ -1240,6 +1241,7 @@ namespace Keyway.Server
                         RecordEligibility(new string[] { tenant }, "github sync");
                         return O("groups", g);
                     }
+                case "siem.clientcert": return SiemClientCertCall(tenant, actor, S(p, "action"));   // vote 13
                 case "console.token":
                     {
                         string token = "kwc1." + Bin.B64Url(Bin.Random(32));

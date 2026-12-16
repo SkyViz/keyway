@@ -17,6 +17,7 @@ using System.Net.Http;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -43,6 +44,12 @@ namespace Keyway.Server
         /// R4: a signed audit entry for export trouble (siem.poison); set by the server.
         public Action<string, JsonObject> OnTrouble;
         public static int RelpRspTimeoutMs = 30000, RelpConnectTimeoutMs = 10000;   // tests shorten them
+        /// Vote 13: the organization's client certificate (with its key) for tls:// and relps:// when siem.clientCert is
+        /// "generated"; set by the server, which caches it and swaps it on `activate` (a new one reconnects cleanly).
+        public Func<X509Certificate2> ClientCert;
+        /// Tests only: how to check the collector's certificate. Null (always, in the server) means the system trust store,
+        /// the host name and revocation. Not reachable from policy or configuration.
+        public RemoteCertificateValidationCallback CollectorCheck;
         Stream stream; TcpClient tcp; UdpClient udp; string connectedTo;
 
         public SiemForwarder(string auditPath, string tenant, string cursorPath, Func<PolicySiem> settings, Action<string> alert)
@@ -127,7 +134,7 @@ namespace Keyway.Server
                             int acked = batch.Count;
                             string relpErr = null;
                             if (s.Syslog != null && s.Syslog.StartsWith("relp")) acked = SendRelp(s, batch, out relpErr);
-                            else if (s.Syslog != null) SendSyslog(s.Syslog, batch);
+                            else if (s.Syslog != null) SendSyslog(s, batch);
                             if (s.Https != null && acked > 0) SendHttps(s, acked == batch.Count ? batch : batch.GetRange(0, acked));
                             Interlocked.Add(ref Sent, acked);
                             if (relpErr != null)
@@ -157,10 +164,40 @@ namespace Keyway.Server
             }
         }
 
-        void SendSyslog(string url, List<JsonObject> batch)
+        /// Vote 13: the client certificate to show on tls:// and relps://, or null (siem.clientCert not set).
+        X509Certificate2 Mine(PolicySiem s)
         {
+            if (s.ClientCert != "generated") return null;
+            if (ClientCert == null) throw new InvalidOperationException("siem.clientCert is set, but this server has no client certificate");
+            return ClientCert();
+        }
+
+        /// TLS to a collector: the system trust store, the host name and revocation (CollectorCheck is for tests only),
+        /// TLS 1.2 or 1.3, and, when there is one, always our client certificate. A collector that names acceptable CAs in
+        /// its CertificateRequest would otherwise make SslStream drop a self-signed certificate and send none.
+        public static SslStream OpenTls(Stream s, string host, X509Certificate2 mine, RemoteCertificateValidationCallback check)
+        {
+            LocalCertificateSelectionCallback pick = null;
+            X509CertificateCollection list = null;
+            if (mine != null)
+            {
+                pick = delegate (object sender, string target, X509CertificateCollection local, X509Certificate remote, string[] issuers) { return mine; };
+                list = new X509CertificateCollection(); list.Add(mine);
+            }
+            SslStream ssl = new SslStream(s, false, check, pick);
+            try { ssl.AuthenticateAsClient(host, list, SslProtocols.Tls12 | SslProtocols.Tls13, true); }
+            catch { ssl.Dispose(); throw; }
+            return ssl;
+        }
+
+        static string Who(X509Certificate2 mine) { return mine == null ? "" : "#" + mine.Thumbprint; }
+
+        void SendSyslog(PolicySiem s, List<JsonObject> batch)
+        {
+            string url = s.Syslog;
             Uri u = new Uri(url);
-            if (url != connectedTo) { Close(); connectedTo = url; }
+            X509Certificate2 mine = u.Scheme == "tls" ? Mine(s) : null;
+            if (url + Who(mine) != connectedTo) { Close(); connectedTo = url + Who(mine); }   // a new target or certificate
             if (u.Scheme == "udp")
             {
                 if (udp == null) { udp = new UdpClient(); udp.Connect(u.Host, u.Port); }
@@ -179,7 +216,7 @@ namespace Keyway.Server
                 tcp = new TcpClient(); tcp.NoDelay = true; tcp.SendTimeout = 15000; tcp.ReceiveTimeout = 15000;   // a stalled collector can't hang the export
                 if (!tcp.ConnectAsync(u.Host, u.Port).Wait(10000)) throw new IOException("timed out connecting to " + u.Host);
                 stream = tcp.GetStream();
-                if (u.Scheme == "tls") { SslStream ssl = new SslStream(stream, false); ssl.AuthenticateAsClient(u.Host, null, SslProtocols.Tls12 | SslProtocols.Tls13, true); stream = ssl; }
+                if (u.Scheme == "tls") stream = OpenTls(stream, u.Host, mine, CollectorCheck);
             }
             StringBuilder sb = new StringBuilder();
             foreach (JsonObject e in batch) { string m = Syslog(e); sb.Append(Encoding.UTF8.GetByteCount(m)).Append(' ').Append(m); }   // RFC 6587 octet counting
@@ -195,7 +232,7 @@ namespace Keyway.Server
         Stream relp; TcpClient relpTcp; string relpTo; int relpTxnr;
         long poisonAt = -1; int poisonCount; bool poisonAlerted;
 
-        void RelpConnect(string url)
+        void RelpConnect(string url, X509Certificate2 mine)
         {
             Uri u = new Uri(url);
             relpTcp = new TcpClient(); relpTcp.NoDelay = true; relpTcp.SendTimeout = RelpRspTimeoutMs; relpTcp.ReceiveTimeout = RelpRspTimeoutMs;
@@ -203,12 +240,10 @@ namespace Keyway.Server
             relp = relpTcp.GetStream();
             if (u.Scheme == "relps")
             {
-                // Same as tls://: the system trust store and the host name; no plaintext fallback.
-                SslStream ssl = new SslStream(relp, false);
-                ssl.AuthenticateAsClient(u.Host, null, SslProtocols.Tls12 | SslProtocols.Tls13, true);
-                relp = ssl;
+                // Same as tls://: the system trust store, the host name and revocation; our client certificate if set.
+                relp = OpenTls(relp, u.Host, mine, CollectorCheck);
             }
-            relpTo = url; relpTxnr = 0;
+            relpTo = url + Who(mine); relpTxnr = 0;
             int t = RelpSend("open", "relp_version=0\nrelp_software=keyway," + KeywayServer.Version + "\ncommands=syslog");
             string data;
             int got = RelpReadRsp(out data);
@@ -282,7 +317,8 @@ namespace Keyway.Server
             int acked = 0;
             try
             {
-                if (relp == null || relpTo != s.Syslog) { RelpClose(relp != null); RelpConnect(s.Syslog); }   // a new target: end the idle session cleanly
+                X509Certificate2 mine = s.Syslog.StartsWith("relps") ? Mine(s) : null;
+                if (relp == null || relpTo != s.Syslog + Who(mine)) { RelpClose(relp != null); RelpConnect(s.Syslog, mine); }   // a new target or certificate: end the idle session cleanly
                 Queue<int> inFlight = new Queue<int>();
                 int next = 0;
                 while (acked < batch.Count)
@@ -438,6 +474,7 @@ namespace Keyway.Server
                         delegate { Policy p = PolicyFor(tenant); return p == null ? null : p.Siem; },
                         delegate (string m) { ThreadPool.QueueUserWorkItem(delegate { Alert(tenant, m, null); }); });
                     f.OnTrouble = delegate (string action, JsonObject d) { Audit.Append(tenant, "keyway", action, null, "failed", d); };   // R4 (P1)
+                    f.ClientCert = delegate { return SiemCertFor(tenant); };   // vote 13
                     siem[tenant] = f;
                 }
             }
@@ -479,9 +516,129 @@ namespace Keyway.Server
             SiemForwarder f = SiemFor(tenant);
             if (f == null || pol.Siem == null) return null;
             long behind = f.BehindSince;
-            return O("behindSeconds", behind == 0 ? 0 : Clock.Unix() - behind, "maxLagMinutes", pol.Siem.MaxLagMinutes > 0 ? pol.Siem.MaxLagMinutes : 15, "sent", f.Sent, "failures", f.Failures);
+            return O("behindSeconds", behind == 0 ? 0 : Clock.Unix() - behind, "maxLagMinutes", pol.Siem.MaxLagMinutes > 0 ? pol.Siem.MaxLagMinutes : 15, "sent", f.Sent, "failures", f.Failures,
+                "clientCert", pol.Siem.ClientCert == "generated" ? SiemCertMargin(tenant) : null);   // vote 13
         }
 
+
+        // ------------------------------------------------------------------ vote 13: the organization's SIEM client certificate
+        readonly Dictionary<string, X509Certificate2> siemCerts = new Dictionary<string, X509Certificate2>();
+        readonly HashSet<string> siemCertAlerted = new HashSet<string>();   // "TENANT|unreadable" and "TENANT|SHA1|days"
+        readonly List<X509Certificate2> siemCertsReplaced = new List<X509Certificate2>();   // disposed at shutdown (vote 14)
+        /// One lock for the certificate files of every organization: show, rotate, activate and loading never interleave,
+        /// so a key and its certificate are never read half-switched (vote 14). These calls are rare.
+        readonly object siemCertFiles = new object();
+        int siemCertGen;   // bumped by activate, under lock (siemCerts)
+
+        public SiemClientCert SiemCertStore(string tenant) { return new SiemClientCert(TenantDir(tenant), tenant); }
+
+        /// The active certificate with its key, loaded once and kept until `activate` or shutdown. A key that cannot be
+        /// unlocked (a data folder restored on another host) is alerted and audited once, and never silently replaced.
+        X509Certificate2 SiemCertFor(string tenant)
+        {
+            X509Certificate2 c;
+            int gen;
+            lock (siemCerts) { if (siemCerts.TryGetValue(tenant, out c)) return c; gen = siemCertGen; }
+            // Loaded outside the cache lock: activate holds the file lock and then takes the cache lock, never the reverse.
+            try { lock (siemCertFiles) c = SiemCertStore(tenant).LoadForTls(); }
+            catch (Exception ex)
+            {
+                bool first; lock (siemCertAlerted) first = siemCertAlerted.Add(tenant + "|unreadable");
+                if (first)
+                {
+                    Audit.Append(tenant, "keyway", "siem.clientcert.unreadable", null, "failed", O("error", ex.Message));
+                    string why = ex.Message;
+                    ThreadPool.QueueUserWorkItem(delegate { Alert(tenant, "SIEM export stopped: " + why, null); });   // webhooks off this thread
+                }
+                throw;
+            }
+            lock (siemCertAlerted) siemCertAlerted.Remove(tenant + "|unreadable");
+            lock (siemCerts)
+            {
+                X509Certificate2 other;
+                if (siemCerts.TryGetValue(tenant, out other)) { c.Dispose(); return other; }   // another thread won the race
+                if (gen != siemCertGen) { siemCertsReplaced.Add(c); return c; }   // activate ran meanwhile: use once, load again next time
+                siemCerts[tenant] = c;
+                return c;
+            }
+        }
+
+        /// After `activate`: the next batch loads the new certificate, and the forwarder closes the old session cleanly.
+        /// The old certificate object may still be in use by a batch, so it is disposed at shutdown, which removes its
+        /// imported key on Windows.
+        void SiemCertChanged(string tenant)
+        {
+            lock (siemCerts) { siemCertGen++; X509Certificate2 old; if (siemCerts.TryGetValue(tenant, out old)) { siemCertsReplaced.Add(old); siemCerts.Remove(tenant); } }
+            lock (siemCertAlerted) siemCertAlerted.Remove(tenant + "|unreadable");
+            SiemForwarder f = SiemFor(tenant);
+            if (f != null) f.Wake();
+        }
+
+        /// siem.clientcert: show (creating the certificate if there is none), rotate (stage a new one) or activate.
+        JsonObject SiemClientCertCall(string tenant, string actor, string action) { lock (siemCertFiles) return SiemClientCertCallLocked(tenant, actor, action); }
+
+        JsonObject SiemClientCertCallLocked(string tenant, string actor, string action)
+        {
+            SiemClientCert st = SiemCertStore(tenant);
+            using (X509Certificate2 before = st.Read(false))
+            {
+                switch (action ?? "show")
+                {
+                    case "show":
+                        if (st.Ensure()) using (X509Certificate2 c = st.Read(false))
+                            Audit.Append(tenant, actor, "siem.clientcert.create", tenant, "ok", O("sha256", SiemClientCert.Sha256(c)));
+                        break;
+                    case "rotate":
+                        st.Rotate();
+                        using (X509Certificate2 a = st.Read(false)) using (X509Certificate2 n = st.Read(true))
+                            Audit.Append(tenant, actor, n == null ? "siem.clientcert.create" : "siem.clientcert.rotate", tenant, "ok",
+                                O("sha256", SiemClientCert.Sha256(a), "next", n == null ? null : SiemClientCert.Sha256(n)));
+                        break;
+                    case "activate":
+                        st.Activate();
+                        using (X509Certificate2 a = st.Read(false))
+                            Audit.Append(tenant, actor, "siem.clientcert.activate", tenant, "ok", O("sha256", SiemClientCert.Sha256(a), "previous", before == null ? null : SiemClientCert.Sha256(before)));
+                        SiemCertChanged(tenant);
+                        break;
+                    default:
+                        throw new UserFacingException("Unknown action '" + action + "'.", "siem client-cert [show|rotate|activate]");
+                }
+            }
+            using (X509Certificate2 a = st.Read(false)) using (X509Certificate2 n = st.Read(true))
+                return O("active", SiemClientCert.Describe(a), "pending", SiemClientCert.Describe(n), "permittedPeer", SiemClientCert.PermittedPeer(a, n));
+        }
+
+        /// Expiry warnings at 30, 7 and 1 days left, each once per certificate (alert and siem.clientcert.expiring).
+        void SiemCertMonitor(string tenant, Policy pol)
+        {
+            if (pol.Siem == null || pol.Siem.ClientCert != "generated") return;
+            SiemClientCert st = SiemCertStore(tenant);
+            if (!st.HasActive) return;
+            using (X509Certificate2 c = st.Read(false))
+            {
+                long left = SiemClientCert.DaysLeft(c);
+                foreach (int at in new int[] { 1, 7, 30 })
+                {
+                    if (left > at) continue;
+                    bool first; lock (siemCertAlerted) first = siemCertAlerted.Add(tenant + "|" + SiemClientCert.Sha1(c) + "|" + at);
+                    if (!first) break;
+                    Audit.Append(tenant, "keyway", "siem.clientcert.expiring", tenant, "failed", O("daysLeft", left, "sha256", SiemClientCert.Sha256(c)));
+                    Alert(tenant, "SIEM client certificate " + (left < 0 ? "has expired" : "expires in " + left + " day(s)") +
+                        ": run `keyway-server siem client-cert rotate`, add the new fingerprint to the collector, then `activate`", null);
+                    break;
+                }
+            }
+        }
+
+        bool Unreadable(string tenant) { lock (siemCertAlerted) return siemCertAlerted.Contains(tenant + "|unreadable"); }
+
+        JsonObject SiemCertMargin(string tenant)
+        {
+            SiemClientCert st = SiemCertStore(tenant);
+            using (X509Certificate2 a = st.Read(false)) using (X509Certificate2 n = st.Read(true))
+                return a == null ? null : O("sha1", SiemClientCert.Sha1(a), "daysLeft", SiemClientCert.DaysLeft(a), "pendingSha1", n == null ? null : SiemClientCert.Sha1(n),
+                    "keyUnreadable", Unreadable(tenant));
+        }
         public SiemForwarder SiemFor(string tenant)
  { lock (siem) { SiemForwarder f; return siem.TryGetValue(tenant, out f) ? f : null; } }
 
@@ -496,6 +653,8 @@ namespace Keyway.Server
             lock (siem) { all = siem.Values.ToList(); siem.Clear(); }
             int late = SiemForwarder.DisposeSideBySide(all.Cast<IDisposable>().ToList(), 10000);
             if (late > 0) Log.Warn("SIEM export: " + late + " of " + all.Count + " tenants did not close their collector session within 10 s at shutdown");
+            // Windows removes the imported keys. A forwarder still closing past the deadline may fail its last handshake.
+            lock (siemCerts) { foreach (X509Certificate2 c in siemCerts.Values.Concat(siemCertsReplaced)) c.Dispose(); siemCerts.Clear(); siemCertsReplaced.Clear(); }
         }
     }
 }

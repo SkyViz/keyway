@@ -11,10 +11,12 @@
 #   3. relps:// to a certificate signed by the trusted test CA works (.NET reads the trust store from SSL_CERT_FILE).
 #   4. relps:// to a certificate for another name, and to one from an untrusted CA, delivers nothing (no plaintext
 #      fallback); after switching back to the good collector the held entries arrive.
+#   5. Vote 13: the organization's client certificate against imrelp fingerprint auth on the default GnuTLS and on the
+#      OpenSSL backend: accepted when pinned, refused with no certificate or another pin, and a staged rotation.
 # rsyslogd runs unprivileged with its own config in a temp folder. On Ubuntu its AppArmor profile only lets it read
 # /etc/rsyslog*: unload that profile first (the CI job does), or run this where rsyslogd is not confined.
 #
-# Usage: tools/build.sh && tools/relp-interop.sh   (ports 17543-17545 and 17560-17565; override with KW_BASE, KW_RELP_BASE)
+# Usage: tools/build.sh && tools/relp-interop.sh   (ports 17543-17545 and 17560-17569; override with KW_BASE, KW_RELP_BASE)
 set -u
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 cd "$(dirname "$0")/.."
@@ -182,6 +184,104 @@ siem "relps://127.0.0.1:$P_TLS" && wait_count 7 60 "$W/got-tls.log" \
 
 [ "$(count "$W/got-plain.log" "$W/got-tls.log")" = 22 ] && ok "22 token.create entries in total across both collectors" \
   || bad "failed: total $(count "$W/got-plain.log" "$W/got-tls.log") of 22"
+
+step "client certificate (vote 13): imrelp fingerprint auth on GnuTLS and OpenSSL"
+# Each backend is a module setting, so each runs in its own rsyslogd. The pinned line is the one the CLI prints.
+PEER=$($KS siem client-cert --data "$W/srv" 2>&1 | grep -o 'tls.permittedPeer=\[.*\]')
+[ -n "$PEER" ] && ok "siem client-cert made the certificate and printed: $PEER" || die "siem client-cert printed no permittedPeer line"
+OTHER="tls.permittedPeer=[\"SHA1:$(openssl x509 -in "$W/pki/good.pem" -noout -fingerprint -sha1 | cut -d= -f2)\"]"
+SHA256="tls.permittedPeer=[\"SHA256:$(openssl x509 -in "$W/srv/tenants/default/siem-client.pem" -noout -fingerprint -sha256 | cut -d= -f2)\"]"
+mkdir -p "$W/rs2" "$W/rs3"
+rsconf() # FILE WORKDIR LIB GOODPORT GOODPEER BADPORT BADPEER TAG [CACERT]
+{
+  { printf 'global(workDirectory="%s")\n' "$2"
+    [ "$3" = gnutls ] && echo 'module(load="imrelp")' || echo 'module(load="imrelp" tls.tlslib="openssl")'
+    echo 'template(name="kw" type="string" string="%syslogfacility% %syslogseverity% %app-name% %msgid% %msg%\n")'
+    printf 'ruleset(name="good") { action(type="omfile" file="%s/got-%s.log" template="kw") }\n' "$W" "$8"
+    printf 'ruleset(name="bad")  { action(type="omfile" file="%s/got-%s-bad.log" template="kw") }\n' "$W" "$8"
+    for p in "$4|$5|good" "$6|$7|bad"; do
+      IFS='|' read -r port peer rs <<< "$p"
+      printf 'input(type="imrelp" address="127.0.0.1" port="%s" ruleset="%s" tls="on" tls.authmode="fingerprint" %s\n' "$port" "$rs" "$peer"
+      printf '      tls.cacert="%s" tls.mycert="%s/pki/good.pem" tls.myprivkey="%s/pki/good.key")\n' "${9:-$W/pki/test-ca.pem}" "$W" "$W"
+    done; } > "$1"
+}
+RPID2=""; RPID3=""
+start_rs() # CONF LOG PIDFILE PORT -> echoes the pid
+{
+  "$RSYSLOGD" -n -f "$1" -i "$3" >> "$2" 2>&1 & local pid=$!
+  for i in $(seq 50); do listening "$4" && { echo $pid; return 0; }; sleep 0.2; done
+  kill $pid 2>/dev/null; return 1
+}
+P_FP=$((R+6)); P_FPBAD=$((R+7)); P_OFP=$((R+8)); P_O256=$((R+9))
+rsconf "$W/rs2.conf" "$W/rs2" gnutls $P_FP "$PEER" $P_FPBAD "$OTHER" fp
+# librelp's OpenSSL code checks the chain even in fingerprint mode and refuses a self-signed peer ("err 18"), so the
+# OpenSSL collector also lists Keyway's certificate in its CA file (what OPERATIONS.md says to do). GnuTLS needs no such step.
+{ cat "$W/pki/test-ca.pem"; $KS siem client-cert --pem --data "$W/srv"; } > "$W/pki/ofp-ca.pem"
+grep -q "BEGIN CERTIFICATE" "$W/pki/ofp-ca.pem" && [ "$(grep -c "BEGIN CERTIFICATE" "$W/pki/ofp-ca.pem")" = 2 ] && ok "siem client-cert --pem printed only the certificate, appended to the OpenSSL collector's CA file" || bad "failed: --pem output"
+rsconf "$W/rs3.conf" "$W/rs3" openssl $P_OFP "$PEER" $P_O256 "$SHA256" ofp "$W/pki/ofp-ca.pem"
+"$RSYSLOGD" -N1 -f "$W/rs2.conf" > "$W/rs2-check.txt" 2>&1 && "$RSYSLOGD" -N1 -f "$W/rs3.conf" >> "$W/rs2-check.txt" 2>&1 || { cat "$W/rs2-check.txt"; die "rsyslogd rejects the fingerprint configs"; }
+RPID2=$(start_rs "$W/rs2.conf" "$W/rsyslog2.log" "$W/rs2/pid" $P_FP) && RPID3=$(start_rs "$W/rs3.conf" "$W/rsyslog3.log" "$W/rs3/pid" $P_OFP) \
+  && ok "two more rsyslogd: default GnuTLS imrelp (ports $P_FP, $P_FPBAD) and OpenSSL imrelp (ports $P_OFP, $P_O256), fingerprint auth" \
+  || { cat "$W/rsyslog2.log" "$W/rsyslog3.log"; die "the fingerprint rsyslogd did not start"; }
+trap 'kill $RPID2 $RPID3 2>/dev/null; cleanup' EXIT
+siemc() # URL: relps with the organization's client certificate
+{
+  printf '{ "version": 1, "siem": { "syslog": "%s", "clientCert": "generated" } }\n' "$1" > "$W/policy.json"
+  $KS policy set "$W/policy.json" --data "$W/srv" > /dev/null
+}
+mark() { wc -l < "$1" 2>/dev/null || echo 0; }
+refused() # PORT LOG WHAT MARK: Keyway counts a failure, and rsyslog logged why for that port after MARK (this attempt only)
+{
+  local f0=$(failures)
+  tokens 900 1 >/dev/null
+  for i in $(seq 200); do [ "$(failures)" -gt "$f0" ] 2>/dev/null && tail -n +"$(( $4 + 1 ))" "$2" | grep "$1" | grep -qiE "$3" && break; sleep 0.2; done
+  [ "$(failures)" -gt "$f0" ] 2>/dev/null && tail -n +"$(( $4 + 1 ))" "$2" | grep "$1" | grep -qiE "$3"
+}
+siemc "relps://127.0.0.1:$P_FP" && tokens 31 4 && wait_count 4 30 "$W/got-fp.log" \
+  && ok "default GnuTLS imrelp with fingerprint auth: our certificate accepted, 4 entries arrived" || bad "failed: GnuTLS fingerprint delivery ($(count "$W/got-fp.log") of 4)"
+M=$(mark "$W/rsyslog2.log"); siem "relps://127.0.0.1:$P_FPBAD"
+refused $P_FPBAD "$W/rsyslog2.log" "certificate|no peer|did not provide" "$M" && [ ! -s "$W/got-fp-bad.log" ] \
+  && ok "no client certificate: GnuTLS imrelp refuses the session (logged), nothing delivered" || bad "failed: session without a client certificate was not refused"
+M=$(mark "$W/rsyslog2.log"); siemc "relps://127.0.0.1:$P_FPBAD"
+refused $P_FPBAD "$W/rsyslog2.log" "fingerprint|permit" "$M" && [ ! -s "$W/got-fp-bad.log" ] \
+  && ok "another pinned fingerprint: refused (fingerprint error in rsyslog's log), nothing delivered" || bad "failed: wrong fingerprint was not refused"
+siemc "relps://127.0.0.1:$P_OFP" && wait_count 6 60 "$W/got-fp.log" "$W/got-ofp.log" \
+  && ok "OpenSSL imrelp with fingerprint auth: accepted, and the 2 held entries arrived" || bad "failed: OpenSSL fingerprint delivery ($(count "$W/got-fp.log" "$W/got-ofp.log") of 6)"
+# SHA-256 pins: librelp's source compares SHA-1 only; report what this version does without failing on it.
+siemc "relps://127.0.0.1:$P_O256" && tokens 950 1 >/dev/null; sleep 6
+[ -s "$W/got-ofp-bad.log" ] && echo "  info SHA256 permittedPeer accepted by this librelp" || echo "  info SHA256 permittedPeer not accepted by this librelp (the CLI prints SHA1 only)"
+
+step "staged rotation: both fingerprints pinned, then activate, no gap"
+siem "relp://127.0.0.1:$P_PLAIN"   # park the export on the plain collector while rs2 restarts (ends the TLS session cleanly)
+# The SHA-256 probe's entry (u950) is held if that pin was refused: let it land on the plain collector first, so the
+# counts below see only this step's entries.
+for i in $(seq 150); do cat "$W"/got-*.log 2>/dev/null | grep -qE 'u950([^0-9]|$)' && break; sleep 0.2; done
+ROT=$($KS siem client-cert rotate --data "$W/srv" 2>&1)
+BOTH=$(echo "$ROT" | grep -o 'tls.permittedPeer=\[.*\]')
+echo "$ROT" | grep -q "Staged" && [ "$(echo "$BOTH" | grep -o SHA1 | wc -l)" = 2 ] && ok "rotate staged a second certificate and printed both: $BOTH" || bad "failed: rotate output ($ROT)"
+kill "$RPID2" 2>/dev/null; for i in $(seq 50); do listening $P_FP || break; sleep 0.2; done
+rsconf "$W/rs2.conf" "$W/rs2" gnutls $P_FP "$BOTH" $P_FPBAD "$OTHER" fp
+RPID2=$(start_rs "$W/rs2.conf" "$W/rsyslog2.log" "$W/rs2/pid" $P_FP) || die "rs2 did not restart"
+B0=$(count "$W/got-fp.log" "$W/got-ofp.log")
+siemc "relps://127.0.0.1:$P_FP" && tokens 41 2 && wait_count $((B0 + 2)) 30 "$W/got-fp.log" "$W/got-ofp.log" \
+  && ok "still the old certificate while both are pinned: delivered" || bad "failed: delivery before activate"
+$KS siem client-cert activate --data "$W/srv" > /dev/null 2>&1 && tokens 43 2 && wait_count $((B0 + 4)) 30 "$W/got-fp.log" "$W/got-ofp.log" \
+  && ok "after activate the new certificate is used and accepted: delivered, nothing lost" || bad "failed: delivery after activate ($(count "$W/got-fp.log" "$W/got-ofp.log") of $((B0 + 4)))"
+# Unpin the old certificate, as the runbook says after activate: only the new one is accepted now.
+NEW=$($KS siem client-cert --data "$W/srv" 2>&1 | grep -o 'tls.permittedPeer=\[.*\]')
+siem "relp://127.0.0.1:$P_PLAIN"; kill "$RPID2" 2>/dev/null; for i in $(seq 50); do listening $P_FP || break; sleep 0.2; done
+rsconf "$W/rs2.conf" "$W/rs2" gnutls $P_FP "$NEW" $P_FPBAD "$OTHER" fp
+RPID2=$(start_rs "$W/rs2.conf" "$W/rsyslog2.log" "$W/rs2/pid" $P_FP) || die "rs2 did not restart"
+B1=$(count "$W/got-fp.log" "$W/got-ofp.log")
+[ "$NEW" != "$PEER" ] && [ "$(echo "$NEW" | grep -o SHA1 | wc -l)" = 1 ] && siemc "relps://127.0.0.1:$P_FP" && tokens 45 2 \
+  && wait_count $((B1 + 2)) 30 "$W/got-fp.log" "$W/got-ofp.log" \
+  && ok "old fingerprint unpinned: only the new certificate is pinned, and it is accepted" || bad "failed: delivery with only the new pin ($NEW)"
+grep -q "siem.clientcert.activate" "$W/srv/audit.jsonl" && ok "create, rotate and activate are in the signed audit log" || bad "failed: activate not audited"
+UNEXPECTED2=$(cat "$W/rsyslog2.log" "$W/rsyslog3.log" 2>/dev/null | grep -iE 'error|fail' | grep -vE "imrelp\[($P_FPBAD|$P_O256)\]")
+[ -z "$UNEXPECTED2" ] && ok "the fingerprint collectors logged errors only on the ports meant to refuse ($P_FPBAD, $P_O256)" \
+  || { echo "$UNEXPECTED2" | head -5; bad "failed: errors on the good fingerprint ports"; }
+kill "$RPID2" "$RPID3" 2>/dev/null
+
 # Errors are expected only on the two collectors Keyway must refuse. On the good ones, Keyway ends each session with
 # RELP close (and TLS close_notify), so rsyslog has nothing to complain about.
 UNEXPECTED=$(grep -iE 'error|fail' "$W/rsyslog.log" | grep -vE "imrelp\[($P_NAME|$P_CA)\]")

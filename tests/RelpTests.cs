@@ -6,7 +6,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -28,6 +32,8 @@ namespace Keyway.Tests
         public int ServerCloseAfter = -1;   // send "0 serverclose 0" after this many messages on a connection (once)
         public int DropAfter = -1;          // just drop the connection after this many messages (once)
         public bool SwapFirstPair;          // answer the first two messages of the first connection in the wrong order
+        public X509Certificate2 Tls;          // relps: serve TLS with this certificate and ask for a client certificate
+        public readonly List<string> Peers = new List<string>();   // per TLS session: the client certificate SHA-1, or "none"
 
         public FakeRelp()
         {
@@ -62,6 +68,13 @@ namespace Keyway.Tests
         void Serve(TcpClient c)
         {
             Stream s = c.GetStream();
+            if (Tls != null)
+            {
+                SslStream ssl = new SslStream(s, false, delegate { return true; });
+                ssl.AuthenticateAsServer(Tls, true, SslProtocols.Tls12 | SslProtocols.Tls13, false);
+                lock (this) Peers.Add(ssl.RemoteCertificate == null ? "none" : ssl.RemoteCertificate.GetCertHashString());
+                s = ssl;
+            }
             int onThis = 0;
             List<KeyValuePair<string, string>> held = new List<KeyValuePair<string, string>>();
             while (!stop)
@@ -172,6 +185,128 @@ namespace Keyway.Tests
                 }
                 lock (b) Assert.Equal(1, b.Closes, "shutdown ends it with close too");
             }
+        }
+
+        /// A collector certificate for 127.0.0.1. Loaded through PKCS#12 so Windows SChannel can use its key.
+        static X509Certificate2 CollectorCert()
+        {
+            using (ECDsa k = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+            {
+                CertificateRequest req = new CertificateRequest("CN=127.0.0.1", k, HashAlgorithmName.SHA256);
+                SubjectAlternativeNameBuilder san = new SubjectAlternativeNameBuilder(); san.AddIpAddress(IPAddress.Loopback);
+                req.CertificateExtensions.Add(san.Build());
+                OidCollection eku = new OidCollection(); eku.Add(new Oid("1.3.6.1.5.5.7.3.1")); req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(eku, false));
+                using (X509Certificate2 c = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddDays(1)))
+                    return X509CertificateLoader.LoadPkcs12(c.Export(X509ContentType.Pkcs12, "t"), "t");
+            }
+        }
+
+        [Test]
+        public static void GeneratedCertificateHasTheRightShape()
+        {
+            // Vote 13: ECDSA P-256, CN=keyway-siem-ORG, clientAuth, digitalSignature, not a CA, valid from an hour ago for
+            // two years; the key never in the clear on Windows; rotate stages, activate swaps.
+            string dir = TestDir.New("siem-cert");
+            SiemClientCert st = new SiemClientCert(dir, "acme");
+            Assert.True(st.Ensure() && !st.Ensure(), "made once");
+            using (X509Certificate2 c = st.Read(false))
+            {
+                Assert.Equal("CN=keyway-siem-acme", c.Subject, "subject");
+                Assert.True(c.GetECDsaPublicKey().KeySize == 256, "P-256");
+                X509EnhancedKeyUsageExtension eku = c.Extensions.OfType<X509EnhancedKeyUsageExtension>().Single();
+                Assert.True(eku.EnhancedKeyUsages.Cast<Oid>().Single().Value == "1.3.6.1.5.5.7.3.2", "clientAuth only");
+                Assert.True(c.Extensions.OfType<X509KeyUsageExtension>().Single().KeyUsages == X509KeyUsageFlags.DigitalSignature, "digitalSignature");
+                Assert.False(c.Extensions.OfType<X509BasicConstraintsExtension>().Single().CertificateAuthority, "not a CA");
+                Assert.True(c.NotBefore.ToUniversalTime() < DateTime.UtcNow.AddMinutes(-55), "valid from an hour ago (clock skew)");
+                Assert.True(Math.Abs((c.NotAfter.ToUniversalTime() - DateTime.UtcNow).TotalDays - SiemClientCert.ValidDays) < 1, "two years");
+                Assert.True(SiemClientCert.PermittedPeer(c) == "tls.permittedPeer=[\"SHA1:" + SiemClientCert.Sha1(c) + "\"]" && SiemClientCert.Sha1(c).Length == 59, "SHA1:XX:.. form");
+            }
+            string key = File.ReadAllText(Path.Combine(dir, "siem-client.key"));
+            Assert.False(key.Contains("pkcs8") || key.Contains("PRIVATE"), "the key file is not plain");
+            if (!OperatingSystem.IsWindows()) Assert.True(File.GetUnixFileMode(Path.Combine(dir, "siem-client.key")) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "0600 on Unix");
+            using (X509Certificate2 k = st.LoadForTls()) Assert.True(k.HasPrivateKey, "loads with its key");
+            string first; using (X509Certificate2 c = st.Read(false)) first = SiemClientCert.Sha1(c);
+            st.Rotate();
+            using (X509Certificate2 a = st.Read(false)) using (X509Certificate2 n = st.Read(true))
+                Assert.True(SiemClientCert.Sha1(a) == first && SiemClientCert.Sha1(n) != first, "rotate stages a second one");
+            st.Activate();
+            using (X509Certificate2 a = st.Read(false)) Assert.True(SiemClientCert.Sha1(a) != first && !st.HasPending, "activate swaps");
+            // An activate that stopped after moving the key (vote 14): loading says to run it again, and that finishes it.
+            st.Rotate();
+            File.Move(Path.Combine(dir, "siem-client-next.key"), Path.Combine(dir, "siem-client.key"), true);
+            Assert.True(Assert.Throws<UserFacingException>(delegate { st.LoadForTls(); }, "half-switched").Hint.Contains("activate` again"), "says to run activate again");
+            st.Activate();
+            using (X509Certificate2 k = st.LoadForTls()) Assert.True(k.HasPrivateKey && !st.HasPending, "a second activate finishes the switch");
+            File.WriteAllText(Path.Combine(dir, "siem-client.key"), "garbage");
+            Assert.True(Assert.Throws<UserFacingException>(delegate { st.LoadForTls(); }, "a key that cannot be unlocked").Hint.Contains("rotate"), "and says what to do");
+        }
+
+        [Test]
+        public static void ClientCertificateGoesToTheCollector()
+        {
+            // Vote 13 (P4): over a real TLS handshake on this OS (SChannel on Windows, OpenSSL on Linux), relps:// and
+            // tls:// show the organization's certificate; after activate the old RELP session ends with close and the
+            // next one shows the new certificate.
+            string dir = TestDir.New("relps-cert");
+            SiemClientCert st = new SiemClientCert(Path.Combine(dir, "org"), "default");
+            st.Ensure();
+            X509Certificate2 mine = st.LoadForTls(), next = null;
+            using (X509Certificate2 server = CollectorCert())
+            using (FakeRelp f = new FakeRelp())
+            {
+                f.Tls = server;
+                string audit = Audit(dir);
+                File.WriteAllText(audit, "");
+                PolicySiem s = new PolicySiem(); s.Syslog = "relps://127.0.0.1:" + f.Port; s.ClientCert = "generated";
+                using (SiemForwarder fw = new SiemForwarder(audit, "default", Path.Combine(dir, "siem.cursor"), delegate { return s; }, delegate (string m) { }))
+                {
+                    fw.CollectorCheck = delegate { return true; };
+                    fw.ClientCert = delegate { return mine; };
+                    Append(audit, 1, 3, 0); fw.Wake();
+                    WaitFor(delegate { return fw.Offset == new FileInfo(audit).Length; }, "relps with a client certificate", 20);
+                    lock (f) Assert.Equal(mine.Thumbprint, f.Peers.Single(), "the collector saw our certificate");
+                    st.Rotate(); st.Activate();
+                    next = st.LoadForTls();
+                    fw.ClientCert = delegate { return next; };
+                    Append(audit, 4, 5, 0); fw.Wake();
+                    WaitFor(delegate { return fw.Offset == new FileInfo(audit).Length; }, "relps with the new certificate", 20);
+                    lock (f) Assert.True(f.Closes == 1 && f.Peers.Count == 2 && f.Peers[1] == next.Thumbprint, "old session closed, new one with the new certificate");
+                    lock (f) Assert.Equal("1,2,3,4,5", string.Join(",", f.Got), "nothing lost or repeated");
+                }
+
+                // tls:// syslog: the same certificate.
+                TcpListener l = new TcpListener(IPAddress.Loopback, 0); l.Start();
+                string seen = null, got = null;
+                Thread t = new Thread(delegate ()
+                {
+                    try
+                    {
+                        using (TcpClient c = l.AcceptTcpClient())
+                        using (SslStream ssl = new SslStream(c.GetStream(), false, delegate { return true; }))
+                        {
+                            ssl.AuthenticateAsServer(server, true, SslProtocols.Tls12 | SslProtocols.Tls13, false);
+                            seen = ssl.RemoteCertificate == null ? "none" : ssl.RemoteCertificate.GetCertHashString();
+                            byte[] b = new byte[4096]; int n = ssl.Read(b, 0, b.Length); got = Encoding.UTF8.GetString(b, 0, n);
+                        }
+                    }
+                    catch (Exception ex) { seen = "error: " + ex.Message; }
+                });
+                t.IsBackground = true; t.Start();
+                string audit2 = Path.Combine(dir, "audit2.jsonl");
+                File.WriteAllText(audit2, "");
+                PolicySiem s2 = new PolicySiem(); s2.Syslog = "tls://127.0.0.1:" + ((IPEndPoint)l.LocalEndpoint).Port; s2.ClientCert = "generated";
+                using (SiemForwarder fw = new SiemForwarder(audit2, "default", Path.Combine(dir, "siem2.cursor"), delegate { return s2; }, delegate (string m) { }))
+                {
+                    fw.CollectorCheck = delegate { return true; };
+                    fw.ClientCert = delegate { return next; };
+                    Append(audit2, 1, 1, 0); fw.Wake();
+                    Assert.True(t.Join(20000), "the tls:// collector got a batch");
+                }
+                l.Stop();
+                Assert.Equal(next.Thumbprint, seen, "tls:// showed our certificate");
+                Assert.True(got != null && got.Contains("<1"), "and the syslog line came over it");
+            }
+            mine.Dispose(); next.Dispose();
         }
 
         sealed class SlowStop : IDisposable
