@@ -14,19 +14,20 @@
 # rsyslogd runs unprivileged with its own config in a temp folder. On Ubuntu its AppArmor profile only lets it read
 # /etc/rsyslog*: unload that profile first (the CI job does), or run this where rsyslogd is not confined.
 #
-# Usage: tools/build.sh && tools/relp-interop.sh   (ports 17543-17545 and 17560-17563; override with KW_BASE, KW_RELP_BASE)
+# Usage: tools/build.sh && tools/relp-interop.sh   (ports 17543-17545 and 17560-17565; override with KW_BASE, KW_RELP_BASE)
 set -u
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 cd "$(dirname "$0")/.."
 B=${KW_BASE:-17543}; R=${KW_RELP_BASE:-17560}
 CTL=127.0.0.1:$B; RLY=127.0.0.1:$((B+1)); CON=127.0.0.1:$((B+2))
-P_PLAIN=$R; P_TLS=$((R+1)); P_NAME=$((R+2)); P_CA=$((R+3))
+P_PLAIN=$R; P_TLS=$((R+1)); P_NAME=$((R+2)); P_CA=$((R+3)); P_CRL=$((R+5))
 RSYSLOGD=${RSYSLOGD:-$(command -v rsyslogd || echo /usr/sbin/rsyslogd)}
 KS="dotnet bin/keyway-server.dll"
 W=$(mktemp -d "${TMPDIR:-/tmp}/keyway-relp.XXXXXX")
-SPID=""; RPID=""; fail=0; passed=0
+SPID=""; RPID=""; HPID=""; fail=0; passed=0
 cleanup()
 {
+  [ -n "$HPID" ] && kill "$HPID" 2>/dev/null
   [ -n "$RPID" ] && kill "$RPID" 2>/dev/null
   [ -n "$SPID" ] && kill "$SPID" 2>/dev/null
   wait 2>/dev/null
@@ -48,20 +49,32 @@ mkdir -p "$W/rs" "$W/pki"
 cd "$W/pki"
 ca() { openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$1.key" -out "$1.pem" -days 2 -subj "/CN=$1" \
          -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null; }
+# .NET checks revocation for relps:// (like tls://) and refuses a certificate whose status it cannot learn
+# (RevocationStatusUnknown), so every leaf names a CRL that a local web server publishes.
 leaf() # name ca san
 {
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$1.key" -out "$1.csr" -subj "/CN=$1" 2>/dev/null &&
-  printf "subjectAltName=%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n" "$3" > "$1.ext" &&
+  printf "subjectAltName=%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\ncrlDistributionPoints=URI:http://127.0.0.1:%s/%s.crl\n" "$3" "$P_CRL" "$2" > "$1.ext" &&
   openssl x509 -req -in "$1.csr" -CA "$2.pem" -CAkey "$2.key" -CAcreateserial -out "$1.pem" -days 2 -extfile "$1.ext" 2>/dev/null
 }
+crl() # ca: an empty CRL, DER, in pub/ (the only folder the web server shows; the keys stay outside it)
+{
+  printf "[ca]\ndefault_ca=d\n[d]\ndatabase=%s.idx\ncrlnumber=%s.crlnum\ndefault_md=sha256\ndefault_crl_days=2\n" "$1" "$1" > "$1.cnf" &&
+  : > "$1.idx" && echo 01 > "$1.crlnum" &&
+  openssl ca -config "$1.cnf" -gencrl -keyfile "$1.key" -cert "$1.pem" -out "$1.crl.pem" 2>/dev/null &&
+  openssl crl -in "$1.crl.pem" -outform DER -out "pub/$1.crl" 2>/dev/null
+}
+mkdir -p pub
 ca test-ca && ca other-ca && leaf good test-ca "IP:127.0.0.1" && leaf wrongname test-ca "DNS:wrong.example" && leaf otherca other-ca "IP:127.0.0.1" \
-  && ok "test CA, a good certificate, one for another name and one from an untrusted CA" || die "openssl could not make the test certificates"
+  && crl test-ca && crl other-ca \
+  && ok "test CA, a good certificate, one for another name, one from an untrusted CA, and their CRLs" || die "openssl could not make the test certificates"
 cd - >/dev/null
+python3 -m http.server "$P_CRL" --bind 127.0.0.1 --directory "$W/pki/pub" > "$W/crl-http.log" 2>&1 & HPID=$!
 
 step "rsyslog with imrelp"
 cat > "$W/rsyslog.conf" <<EOF
 global(workDirectory="$W/rs")
-module(load="imrelp")
+module(load="imrelp" tls.tlslib="openssl")
 template(name="kw" type="string" string="%syslogfacility% %syslogseverity% %app-name% %msgid% %msg%\n")
 ruleset(name="plain")     { action(type="omfile" file="$W/got-plain.log" template="kw") }
 ruleset(name="tls")       { action(type="omfile" file="$W/got-tls.log" template="kw") }
@@ -159,17 +172,17 @@ siem "relps://127.0.0.1:$P_TLS" && tokens 16 5 && wait_count 5 30 "$W/got-tls.lo
   && ok "relps to a certificate from the trusted CA: 5 entries arrived" || bad "failed: relps delivery ($(count "$W/got-tls.log") of 5)"
 F1=$(failures)
 siem "relps://127.0.0.1:$P_NAME" && tokens 21 1
-for i in $(seq 75); do [ "$(failures)" -gt "$F1" ] 2>/dev/null && break; sleep 0.2; done
+for i in $(seq 200); do [ "$(failures)" -gt "$F1" ] 2>/dev/null && break; sleep 0.2; done
 [ "$(failures)" -gt "$F1" ] 2>/dev/null && [ ! -s "$W/got-wrongname.log" ] \
   && grep -q "NameMismatch" "$W/server.log" \
   && ok "certificate for another name: refused (NameMismatch in the server log), nothing delivered" || bad "failed: wrong-name collector (failures $F1 -> $(failures), $(wc -l < "$W/got-wrongname.log" 2>/dev/null || echo 0) lines)"
 F2=$(failures)
 siem "relps://127.0.0.1:$P_CA" && tokens 22 1
-for i in $(seq 75); do [ "$(failures)" -gt "$F2" ] 2>/dev/null && break; sleep 0.2; done
+for i in $(seq 200); do [ "$(failures)" -gt "$F2" ] 2>/dev/null && break; sleep 0.2; done
 [ "$(failures)" -gt "$F2" ] 2>/dev/null && [ ! -s "$W/got-otherca.log" ] \
   && grep -qE "UntrustedRoot|PartialChain|ChainErrors|certificate chain" "$W/server.log" \
   && ok "certificate from an untrusted CA: refused (chain error in the server log), nothing delivered" || bad "failed: untrusted-CA collector (failures $F2 -> $(failures), $(wc -l < "$W/got-otherca.log" 2>/dev/null || echo 0) lines)"
-siem "relps://127.0.0.1:$P_TLS" && wait_count 7 30 "$W/got-tls.log" \
+siem "relps://127.0.0.1:$P_TLS" && wait_count 7 60 "$W/got-tls.log" \
   && ok "back to the good collector: the 2 held entries arrived" || bad "failed: held entries ($(count "$W/got-tls.log") of 7)"
 
 [ "$(count "$W/got-plain.log" "$W/got-tls.log")" = 22 ] && ok "22 token.create entries in total across both collectors" \
@@ -179,7 +192,7 @@ siem "relps://127.0.0.1:$P_TLS" && wait_count 7 30 "$W/got-tls.log" \
 
 EXPECTED=$(grep -cE "(^|[&|] )ok \"" "$SELF")
 if [ "$fail" != 0 ]; then
-  echo "-- server.log (last 30) --"; tail -30 "$W/server.log"; echo "-- rsyslog.log (last 30) --"; tail -30 "$W/rsyslog.log"
+  echo "-- server.log (last 30) --"; tail -30 "$W/server.log"; echo "-- rsyslog.log (first 60) --"; head -60 "$W/rsyslog.log"
   echo "RELP INTEROP FAILED ($passed passed)"; exit 1
 fi
 [ "$passed" = "$EXPECTED" ] || { echo "RELP INTEROP FAILED: $passed checks ran, $EXPECTED expected"; fail=1; exit 1; }
