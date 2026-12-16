@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// @ts-check  (documentation only until tsc runs in CI)
+// @ts-check  (checked by tsc in CI: console/tsconfig.json)
 // Keyway web app shell: sign-in, navigation (hash router) drawn from the role the server reports, theme, and the auto-refresh.
 // Vote 9: the server decides what this session may do (session.caps) and checks every call; this file only hides the rest.
 // Plain ES modules, no build step and no third-party code (panel vote 7). The URL hash only ever holds a view id.

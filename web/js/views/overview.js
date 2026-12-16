@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// @ts-check  (documentation only until tsc runs in CI)
+// @ts-check  (checked by tsc in CI: console/tsconfig.json)
 // Overview: figures, the access map (people -> relay -> sites -> resources, drawn only from what the RPCs return),
 // the health margins from status.margins, and the server's identity.
 "use strict";
@@ -88,6 +88,7 @@ function accessMap(pol, nodes, sessions, s) {
     return section(head, null, emptyState("No people, sites or resources yet. Add them to the access policy, then enroll a connector for each site"));
 
   const rows = paths(resources, sites, live);
+  /** @type {Array<[string, (r: any) => any, string?]>} */
   const cols = [["Resource", (r) => el("code", {}, r.resource)], ["Site", (r) => r.site], ["Connectors online", (r) => r.connectors],
     ["Live sessions", (r) => num(r.live), "num"], ["People in a session", (r) => r.people || el("span", { class: "muted" }, "—")]];
   const asTable = table(cols, rows, "No resources yet");

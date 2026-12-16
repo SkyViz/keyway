@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// @ts-check  (documentation only until tsc runs in CI)
+// @ts-check  (checked by tsc in CI: console/tsconfig.json)
 // Audit: the hash chain as a strip of linked entries, verified only by the server's own audit.verify, and the log.
 "use strict";
 import { el } from "../dom.js";

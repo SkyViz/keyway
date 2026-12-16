@@ -17,8 +17,8 @@ The web admin console is in [`../web/`](../web/). The server serves it from `src
   - each would need a download and a dependency to keep patched;
   - React or Vite/TypeScript would also put Node in the build and CI;
   - the console has to work air-gapped and fit the strict CSP.
-- **Types:** `// @ts-check` and JSDoc are there as documentation. Nothing checks them until `tsc --noEmit` runs in CI,
-  so don't read them as a passing check.
+- **Types:** `// @ts-check` and JSDoc are checked: the CI ubuntu job runs TypeScript 6.0.3 (`tsc -p console/tsconfig.json`,
+  no emit) over `web/js`. Keep new code typed the same way; `any` is allowed where a server payload has no type yet.
 
 ## Rules (tested by `ConsoleWebTests` and `tools/e2e.sh`)
 

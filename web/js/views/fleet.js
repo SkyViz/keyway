@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// @ts-check  (documentation only until tsc runs in CI)
+// @ts-check  (checked by tsc in CI: console/tsconfig.json)
 // Devices (every enrolled node) and Servers (agents, their checks and runbook runs).
 "use strict";
 import { el, icon } from "../dom.js";

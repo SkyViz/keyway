@@ -450,6 +450,27 @@ namespace Keyway.Server
         public SiemForwarder SiemFor(string tenant)
  { lock (siem) { SiemForwarder f; return siem.TryGetValue(tenant, out f) ? f : null; } }
 
-        void StopSiem() { lock (siem) { foreach (SiemForwarder f in siem.Values) f.Dispose(); siem.Clear(); } }
+        /// Each forwarder can take a few seconds to stop (its export thread, then a graceful RELP close), so they stop side
+        /// by side: shutdown waits about as long as the slowest tenant, not the sum (panel vote 11). Called after stop is
+        /// set, so SiemFor creates no new forwarder once the list is taken.
+        void StopSiem()
+        {
+            List<SiemForwarder> all;
+            lock (siem) { all = siem.Values.ToList(); siem.Clear(); }
+            if (all.Count == 1) { all[0].Dispose(); return; }
+            var closing = new List<Thread>();
+            foreach (SiemForwarder f in all)
+            {
+                SiemForwarder g = f;
+                var t = new Thread(delegate () { try { g.Dispose(); } catch (Exception) { } }) { IsBackground = true, Name = "siem-stop" };
+                t.Start(); closing.Add(t);
+            }
+            DateTime until = DateTime.UtcNow.AddSeconds(15);
+            foreach (Thread t in closing)
+            {
+                TimeSpan left = until - DateTime.UtcNow;
+                if (left > TimeSpan.Zero) t.Join(left);
+            }
+        }
     }
 }

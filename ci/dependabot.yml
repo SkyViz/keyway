@@ -1,9 +1,0 @@
-# SPDX-License-Identifier: Apache-2.0
-# Keeps the SHA-pinned actions current (panel round 6, R7). NOT ACTIVE until moved to .github/dependabot.yml with the
-# workflow; its pull requests run CI, which uses Actions minutes.
-version: 2
-updates:
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: monthly
