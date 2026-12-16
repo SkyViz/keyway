@@ -164,7 +164,9 @@ namespace Keyway.Tests
                     s = new PolicySiem(); s.Syslog = "relp://127.0.0.1:" + b.Port;
                     Append(audit, 4, 5, 0); fw.Wake();
                     WaitFor(delegate { return fw.Offset == new FileInfo(audit).Length; }, "second batch to b", 20);
-                    lock (a) Assert.Equal(1, a.Closes, "the old collector got close");
+                    // The old session's close is sent before the new session opens; its count may land just after the
+                    // client stops waiting for the answer (2 s) on a slow runner, so wait for it rather than check at once.
+                    WaitFor(delegate { lock (a) return a.Closes == 1; }, "the old collector got close", 10);
                     lock (b) Assert.Equal("4,5", string.Join(",", b.Got), "the new collector got the rest");
                     lock (b) Assert.Equal(0, b.Closes, "the new session is still open");
                 }

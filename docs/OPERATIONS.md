@@ -68,7 +68,7 @@ and `keyway-server status` shows how close each limit is, under `margins`.
 | `siem.maxLagMinutes` | policy | 15 | Alert and audit (`siem.lag`) when the export falls this far behind the audit log |
 | `siem.maxMessageBytes` | policy | 8192 | RELP messages are cut to this size (details first) |
 | `siem.https` | policy | | An `https://` URL that takes POSTed JSON arrays (plain `http://` only to localhost) |
-| `siem.tokenEnv` | policy | | NAME of the server environment variable that holds the HTTPS bearer token. It must start with `KEYWAY_SIEM_<ORG>_` (the organization id upper-cased, `-` as `_`; the default organization may also use `KEYWAY_SIEM_TOKEN`), so one organization cannot send another one's secret, or any other server variable, to its collector (vote 12) |
+| `siem.tokenEnv` | policy | | NAME of the server environment variable that holds the HTTPS bearer token. It must be exactly `KEYWAY_SIEM_<ORG>_TOKEN` (the organization id upper-cased, `-` as `_`, e.g. `KEYWAY_SIEM_ACME_EU_TOKEN`; the default organization may also use `KEYWAY_SIEM_TOKEN`), so one organization cannot send another one's secret, or any other server variable, to its collector (vote 12) |
 
 - RELP runs one session with up to 32 messages in flight. The cursor moves only past messages the collector
   acknowledged with 200. A refusal, a timeout (connect 10 s, answer 30 s), `serverclose` or an answer out of order

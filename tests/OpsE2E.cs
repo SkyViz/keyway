@@ -305,15 +305,16 @@ namespace Keyway.Tests
             int up = ((IPEndPoint)udp.Client.LocalEndPoint).Port;
             List<string> posted = new List<string>(); string auth = null;
             HttpLite collector = new HttpLite("127.0.0.1:0", delegate (HttpReq req) { lock (posted) { posted.Add(Bin.Str(req.Body)); auth = req.Header("Authorization"); } return HttpResp.Json(200, "{}"); }, false);
-            Environment.SetEnvironmentVariable("KEYWAY_SIEM_DEFAULT_TEST", "s3cret-test");
+            Environment.SetEnvironmentVariable("KEYWAY_SIEM_DEFAULT_TOKEN", "s3cret-test");
             try
             {
                 Assert.Throws<UserFacingException>(delegate { SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"syslog\": \"ftp://x:1\" }"); }, "bad syslog URL refused");
                 Assert.Throws<UserFacingException>(delegate { SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"https\": \"http://collector.example/in\" }"); }, "plain http off-box refused");
                 Assert.Throws<UserFacingException>(delegate { SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"https\": \"http://127.0.0.1:1/in\", \"tokenEnv\": \"PATH\" }"); }, "a server variable outside this tenant's prefix is refused (vote 12)");
                 Assert.Throws<UserFacingException>(delegate { SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"https\": \"http://127.0.0.1:1/in\", \"tokenEnv\": \"KEYWAY_SIEM_ACME_TOKEN\" }"); }, "another tenant's token variable is refused");
-                Assert.True(SiemForwarder.TokenEnvAllowed("default", "KEYWAY_SIEM_TOKEN") && SiemForwarder.TokenEnvAllowed("acme-eu", "KEYWAY_SIEM_ACME_EU_X") && !SiemForwarder.TokenEnvAllowed("acme", "KEYWAY_SIEM_ACME_") && !SiemForwarder.TokenEnvAllowed("acme", "KEYWAY_SIEM_TOKEN"), "prefix rule");
-                SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"syslog\": \"udp://127.0.0.1:" + up + "\", \"https\": \"http://127.0.0.1:" + collector.Port + "/in\", \"tokenEnv\": \"KEYWAY_SIEM_DEFAULT_TEST\" }");
+                Assert.True(SiemForwarder.TokenEnvAllowed("default", "KEYWAY_SIEM_TOKEN") && SiemForwarder.TokenEnvAllowed("acme-eu", "KEYWAY_SIEM_ACME_EU_TOKEN") && SiemForwarder.TokenEnvAllowed("acme", "KEYWAY_SIEM_ACME_TOKEN"), "each organization's own name");
+                Assert.True(!SiemForwarder.TokenEnvAllowed("acme", "KEYWAY_SIEM_ACME_EU_TOKEN") && !SiemForwarder.TokenEnvAllowed("acme", "KEYWAY_SIEM_ACME_X") && !SiemForwarder.TokenEnvAllowed("acme", "KEYWAY_SIEM_TOKEN"), "not acme-eu's, not a prefix, not the default's (vote 14)");
+                SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"syslog\": \"udp://127.0.0.1:" + up + "\", \"https\": \"http://127.0.0.1:" + collector.Port + "/in\", \"tokenEnv\": \"KEYWAY_SIEM_DEFAULT_TOKEN\" }");
                 Admin("apikey.create", J("{\"name\":\"siem-probe\"}"));
                 udp.Client.ReceiveTimeout = 10000; udp.Client.ReceiveBufferSize = 1 << 22;
                 string msg = null;
@@ -332,14 +333,14 @@ namespace Keyway.Tests
                 Admin("apikey.create", J("{\"name\":\"while-down\"}"));
                 WaitFor(delegate { return fw.Failures > fails; }, "export fails while the collector is down");
                 long stuck = fw.Offset;
-                SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"https\": \"http://127.0.0.1:" + collector.Port + "/in\", \"tokenEnv\": \"KEYWAY_SIEM_DEFAULT_TEST\" }");
+                SetPolicy(Window(-1, 1), "\"version\": 1, \"siem\": { \"https\": \"http://127.0.0.1:" + collector.Port + "/in\", \"tokenEnv\": \"KEYWAY_SIEM_DEFAULT_TOKEN\" }");
                 WaitFor(delegate { lock (posted) return posted.Any(x => x.Contains("while-down")); }, "entries from the outage delivered");
                 // The collector sees the batch before the forwarder moves and saves its cursor (only after the POST
                 // returns), so wait for that too instead of checking at once (flaked on the Windows no-SDK run, PR #2).
                 string cursorFile = Path.Combine(data, "siem-default.cursor");
                 WaitFor(delegate { return fw.Offset > stuck && File.ReadAllText(cursorFile).Trim() == fw.Offset.ToString(); }, "cursor saved after delivery");
             }
-            finally { SetPolicy(Window(-1, 1), null); collector.Dispose(); udp.Dispose(); Environment.SetEnvironmentVariable("KEYWAY_SIEM_DEFAULT_TEST", null); }
+            finally { SetPolicy(Window(-1, 1), null); collector.Dispose(); udp.Dispose(); Environment.SetEnvironmentVariable("KEYWAY_SIEM_DEFAULT_TOKEN", null); }
         }
 
         [Test]

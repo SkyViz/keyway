@@ -160,7 +160,7 @@ deadlines (R2), per-route API key scopes (R3), RELP (R4) and `allowedEmails` (R5
   limits now in OPERATIONS.md (relps needs imrelp not to demand a client certificate, and a revocation-checkable certificate).
 - **SIEM token variable (vote 12, fixed 2026-12-16):** `siem.tokenEnv` could name any server environment variable, so in
   multi-tenant mode one organization's admin could have another's token (or a cloud key) sent to a collector they
-  chose. It must now start with `KEYWAY_SIEM_<ORG>_`, checked at `policy set` and again before each send.
+  chose. It must now be exactly `KEYWAY_SIEM_<ORG>_TOKEN` (an exact name: a prefix let `acme` read `acme-eu`'s, vote 14), checked at `policy set` and again before each send.
 - **Console (vote 7):** redesigned on the modern web platform (`console/README.md`). The `// @ts-check` JSDoc is type-checked
   in CI since 2026-12-16 (TypeScript 6.0.3, `console/tsconfig.json`; it found 3 loose types). Still to do: an outside accessibility review.
 - **Licenses (R6, vote 8):** the full texts are in `LICENSES/`, and the AGPL section 13 source offer is built (2026-12-13).
