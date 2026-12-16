@@ -17,7 +17,11 @@ REFS=(System.Runtime System.Private.CoreLib System.Console System.Security.Crypt
       System.Threading System.Threading.Thread System.Diagnostics.Process System.ComponentModel.Primitives
       System.Text.RegularExpressions System.Runtime.InteropServices System.IO.Compression System.Web.HttpUtility
       System.Text.Encoding.Extensions System.Runtime.Numerics System.Threading.ThreadPool System.Diagnostics.StackTrace System.Private.Uri
-      System.IO.FileSystem System.Runtime.Extensions System.Net.Requests System.Net.Ping System.Linq.Expressions System.ObjectModel System.Collections.NonGeneric System.Diagnostics.Tracing System.IO.FileSystem.DriveInfo System.Runtime.InteropServices.RuntimeInformation Microsoft.Win32.Primitives)
+      System.IO.FileSystem System.Runtime.Extensions System.Net.Requests System.Net.Ping System.Linq.Expressions System.ObjectModel System.Collections.NonGeneric System.Diagnostics.Tracing System.IO.FileSystem.DriveInfo System.Runtime.InteropServices.RuntimeInformation Microsoft.Win32.Primitives
+      System.Net.WebSockets System.Net.WebSockets.Client System.Net.WebProxy System.Security.Principal.Windows System.Security.Claims
+      System.Xml.ReaderWriter System.Private.Xml System.Xml.Linq System.Private.Xml.Linq)
+# Sources this build leaves out: the BouncyCastle cross-provider tests (there is no BouncyCastle here, see above).
+SKIP=(tests/CryptoInteropTests.cs)
 common_rsp() {
   echo "-nologo -nostdlib -optimize+ -warn:4 -nowarn:1685,1701,1702 -utf8output"
   for r in "${REFS[@]}"; do echo "-r:\"$RTW/${r}.dll\""; done
@@ -31,7 +35,10 @@ build() { # name kind(library|exe) srcdir [extra refs...]
   local rsp="$OUT/$name.rsp"; local outw; outw=$(cygpath -m "$PWD/$OUT")
   { common_rsp; echo "-t:$kind -out:\"$outw/$name.dll\""
     for r in "$@"; do echo "-r:\"$outw/$r.dll\""; done
-    find "$dir" -name '*.cs' | sort | while read -r f; do echo "\"$(cygpath -w "$PWD/$f")\""; done; } > "$rsp"
+    find "$dir" -name '*.cs' | sort | while read -r f; do
+      case " ${SKIP[*]} " in *" $f "*) continue;; esac
+      echo "\"$(cygpath -w "$PWD/$f")\""
+    done; } > "$rsp"
   "$CSC" -noconfig @"$rsp" | grep -vE 'warning CS1685|^$' || true
   [ -f "$OUT/$name.dll" ] || { echo "BUILD FAILED: $name"; exit 1; }
   [ "$kind" = exe ] && runtimeconfig "$name"

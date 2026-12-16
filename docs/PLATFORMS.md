@@ -58,7 +58,7 @@ not be able to use it, so it checks who is connecting and refuses when it can't 
 | OS | Mode | How | Tested |
 |---|---|---|---|
 | Windows | owner check | `GetExtendedTcpTable` finds the PID that owns the connecting socket (exact 4-tuple); its token's user SID must be yours | yes (WORKSTATION) |
-| Linux | owner check | `/proc/net/tcp` and `tcp6` give the uid that owns the connecting socket; it must be your effective uid | parser unit-tested; **untested on a real Linux machine** |
+| Linux | owner check | `/proc/net/tcp` and `tcp6` give the uid that owns the connecting socket; it must be your effective uid. Both tables are searched: a dual-stack socket connecting to 127.0.0.1 is listed in `tcp6` as `::ffff:127.0.0.1` | parser unit-tested; real sockets (IPv4 and dual-stack) in the CI ubuntu job |
 | macOS, FreeBSD, OpenBSD, NetBSD, others | secret | per-user `proxy.secret` (mode 0600): SOCKS5 user `keyway` + the secret, or `Proxy-Authorization: Basic`; PAC URL needs `?k=SECRET` | exercised on Windows with `--local-auth secret`; **untested on macOS/BSD** |
 
 `--no-local-auth` turns the check off. It is never the default, no installer sets it, and it warns on every start.

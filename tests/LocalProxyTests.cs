@@ -3,6 +3,7 @@
 // text, the PAC file. The proxy itself is exercised end to end in EndToEndTests (E22-E24).
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using Keyway.Core;
@@ -36,7 +37,8 @@ namespace Keyway.Tests
 "   3: 0100007F:B000 0100007F:0438 01 00000000:00000000 00:00000000 00000000  1001        0 51004 1 0000000000000000 20 4 30 10 -1\n";
         const string ProcTcp6 =
 "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
-"   0: 00000000000000000000000001000000:C350 00000000000000000000000001000000:0438 01 00000000:00000000 00:00000000 00000000  1002        0 6001 1\n";
+"   0: 00000000000000000000000001000000:C350 00000000000000000000000001000000:0438 01 00000000:00000000 00:00000000 00000000  1002        0 6001 1\n" +
+"   1: 0000000000000000FFFF00000100007F:D000 0000000000000000FFFF00000100007F:0438 01 00000000:00000000 00:00000000 00000000  1003        0 6002 1\n";
 
         [Test]
         public static void LinuxParserMatchesTheExactFourTuple()
@@ -46,6 +48,7 @@ namespace Keyway.Tests
             Assert.Equal(1001L, LinuxOwnerCheck.FindUid(ProcTcp, new IPEndPoint(IPAddress.Loopback, 0xB000), server), "other user");
             Assert.Equal(-1L, LinuxOwnerCheck.FindUid(ProcTcp, new IPEndPoint(IPAddress.Loopback, 0xC000), server), "unknown port");
             Assert.Equal(1002L, LinuxOwnerCheck.FindUid(ProcTcp6, new IPEndPoint(IPAddress.IPv6Loopback, 0xC350), new IPEndPoint(IPAddress.IPv6Loopback, 1080)), "::1 row");
+            Assert.Equal(1003L, LinuxOwnerCheck.FindUid(ProcTcp6, new IPEndPoint(IPAddress.Loopback, 0xD000), server), "dual-stack client: ::ffff:127.0.0.1 row matches 127.0.0.1");
             Assert.Equal(1000L, LinuxOwnerCheck.EffectiveUid("Name:\tbash\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\n"), "effective uid");
         }
 
@@ -59,6 +62,11 @@ namespace Keyway.Tests
             Assert.Equal(OwnerResult.SameUser, c.Check(new IPEndPoint(IPAddress.Loopback, 0xA112), server, out d), "same uid");
             Assert.Equal(OwnerResult.OtherUser, c.Check(new IPEndPoint(IPAddress.Loopback, 0xB000), server, out d), "other uid");
             Assert.Equal(OwnerResult.Unknown, c.Check(new IPEndPoint(IPAddress.Loopback, 0xC000), server, out d), "not found = unknown");
+            c.ReadFile = delegate (string p) { if (p == "/proc/self/status") return "Uid:\t1003\t1003\t1003\t1003\n"; return p == "/proc/net/tcp6" ? ProcTcp6 : ProcTcp; };
+            Assert.Equal(OwnerResult.SameUser, c.Check(new IPEndPoint(IPAddress.Loopback, 0xD000), server, out d), "an IPv4 connection from a dual-stack socket is found in tcp6");
+            c.ReadFile = delegate (string p) { if (p == "/proc/self/status") return "Uid:\t1000\t1000\t1000\t1000\n"; if (p == "/proc/net/tcp6") throw new FileNotFoundException("no IPv6"); return ProcTcp; };
+            Assert.Equal(OwnerResult.SameUser, c.Check(new IPEndPoint(IPAddress.Loopback, 0xA112), server, out d), "no tcp6 (IPv6 off): tcp alone still works");
+            Assert.Equal(OwnerResult.Unknown, c.Check(new IPEndPoint(IPAddress.Loopback, 0xD000), server, out d), "no tcp6 and not in tcp = unknown");
             c.ReadFile = delegate (string p) { throw new UnauthorizedAccessException("denied"); };
             Assert.Equal(OwnerResult.Unknown, c.Check(new IPEndPoint(IPAddress.Loopback, 0xA112), server, out d), "read error = unknown");
             Assert.True(d.Contains("denied"), d);
@@ -77,6 +85,33 @@ namespace Keyway.Tests
             r = new WindowsOwnerCheck().Check(new IPEndPoint(IPAddress.Loopback, 1), (IPEndPoint)s.Client.LocalEndPoint, out d);
             Assert.Equal(OwnerResult.Unknown, r, "no such socket = unknown (refused)");
             c.Close(); s.Close(); l.Stop();
+        }
+
+        [Test]
+        public static void LinuxOwnerCheckSeesOurOwnSockets()
+        {
+            if (!OperatingSystem.IsLinux() || !File.Exists("/proc/net/tcp")) { Console.WriteLine("    (skipped: not Linux)"); return; }
+            TcpListener l = new TcpListener(IPAddress.Loopback, 0); l.Start();
+            int port = ((IPEndPoint)l.LocalEndpoint).Port;
+            try
+            {
+                // An AF_INET socket (listed in /proc/net/tcp) and the default dual-stack TcpClient (listed in tcp6 as
+                // ::ffff:127.0.0.1); the listener sees 127.0.0.1 for both.
+                foreach (TcpClient c in new TcpClient[] { new TcpClient(AddressFamily.InterNetwork), new TcpClient() })
+                    using (c)
+                    {
+                        c.Connect(IPAddress.Loopback, port);
+                        using (TcpClient s = l.AcceptTcpClient())
+                        {
+                            string d;
+                            OwnerResult r = new LinuxOwnerCheck().Check((IPEndPoint)s.Client.RemoteEndPoint, (IPEndPoint)s.Client.LocalEndPoint, out d);
+                            Assert.Equal(OwnerResult.SameUser, r, "our own connection (" + c.Client.AddressFamily + "): " + d);
+                            r = new LinuxOwnerCheck().Check(new IPEndPoint(IPAddress.Loopback, 1), (IPEndPoint)s.Client.LocalEndPoint, out d);
+                            Assert.Equal(OwnerResult.Unknown, r, "no such socket = unknown (refused)");
+                        }
+                    }
+            }
+            finally { l.Stop(); }
         }
 
         [Test]
