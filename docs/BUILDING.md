@@ -16,7 +16,8 @@ tools/package.sh [RID ...]     # self-contained packages for every OS into dist/
 ```
 
 Every project is `LangVersion 5` (Directory.Build.props), so the code also builds **without an SDK** on Windows with
-the C# compiler that ships with Windows: `tools/build-nosdk.sh` (no BouncyCastle, so only where the OS has ML-KEM/ML-DSA).
+the C# compiler that ships with Windows: `tools/build-nosdk.sh` (no BouncyCastle, so only where the OS has ML-KEM/ML-DSA,
+and without the BouncyCastle cross-provider tests in `tests/CryptoInteropTests.cs`).
 The only third-party dependency is BouncyCastle.Cryptography 2.7.0 (MIT, signed by its authors and nuget.org), used
 only for ML-KEM/ML-DSA where the OS lacks them. Supported systems and install steps: [PLATFORMS.md](PLATFORMS.md).
 
