@@ -91,13 +91,8 @@ EOF
 "$RSYSLOGD" -v | head -1
 "$RSYSLOGD" -N1 -f "$W/rsyslog.conf" > "$W/rsyslog-check.txt" 2>&1 && ok "rsyslogd accepts the config (-N1)" \
   || { cat "$W/rsyslog-check.txt"; die "rsyslogd rejects the config (missing rsyslog-relp, or AppArmor confining rsyslogd?)"; }
-listening() { python3 - "$1" <<'PY'
-import socket, sys
-s = socket.socket(); s.settimeout(0.5)
-try: s.connect(("127.0.0.1", int(sys.argv[1]))); sys.exit(0)
-except OSError: sys.exit(1)
-PY
-}
+# Asks the kernel instead of connecting: a probe connection would show up in rsyslog's log as a broken session.
+listening() { ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qx "127.0.0.1:$1"; }
 start_rsyslog()
 {
   "$RSYSLOGD" -n -f "$W/rsyslog.conf" -i "$W/rs/rsyslogd.pid" >> "$W/rsyslog.log" 2>&1 & RPID=$!
@@ -120,7 +115,7 @@ siem() # URL: set a policy whose only change is the SIEM target
 }
 tokens() # FIRST COUNT: one audited token.create each, users u<n>
 {
-  for i in $(seq "$1" $(( $1 + $2 - 1 ))); do $KS token create --kind user --user "u$i" --data "$W/srv" > /dev/null || return 1; done
+  for i in $(seq "$1" $(( $1 + $2 - 1 ))); do $KS token create --kind user --user "u$i" --data "$W/srv" > /dev/null 2>&1 || return 1; done
 }
 # Counts distinct token.create entries in collector files; checks every line is RFC 5424 from keyway with a JSON body.
 cat > "$W/count.py" <<'PY'
@@ -187,8 +182,11 @@ siem "relps://127.0.0.1:$P_TLS" && wait_count 7 60 "$W/got-tls.log" \
 
 [ "$(count "$W/got-plain.log" "$W/got-tls.log")" = 22 ] && ok "22 token.create entries in total across both collectors" \
   || bad "failed: total $(count "$W/got-plain.log" "$W/got-tls.log") of 22"
-[ -z "$(grep -iE 'error|fail' "$W/rsyslog.log" | grep -viE 'tls|handshake|certificate|gnutls|openssl|librelp')" ] \
-  && ok "rsyslog logged no errors other than the refused TLS handshakes" || { grep -iE 'error|fail' "$W/rsyslog.log" | head -5; bad "failed: rsyslog errors"; }
+# Errors are expected only on the two collectors Keyway must refuse. On the good ones, Keyway ends each session with
+# RELP close (and TLS close_notify), so rsyslog has nothing to complain about.
+UNEXPECTED=$(grep -iE 'error|fail' "$W/rsyslog.log" | grep -vE "imrelp\[($P_NAME|$P_CA)\]")
+[ -z "$UNEXPECTED" ] && ok "rsyslog logged errors only for the two refused collectors (ports $P_NAME, $P_CA)" \
+  || { echo "$UNEXPECTED" | head -5; bad "failed: rsyslog errors on the good collectors"; }
 
 EXPECTED=$(grep -cE "(^|[&|] )ok \"" "$SELF")
 if [ "$fail" != 0 ]; then
