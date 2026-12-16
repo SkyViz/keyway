@@ -406,3 +406,40 @@ Owner's choice: the STATUS.md RELP follow-up. `tools/relp-interop.sh` runs in th
 | P5 operations | ACCEPT | OPERATIONS.md: rsyslog is unpinned, the run log names the version |
 
 Result: 5/5 accepted. Left for later: a Keyway client certificate for relps; closing several tenants' exports in parallel on shutdown.
+
+## Vote 12: console type check, Dependabot, SIEM exports stopping side by side (2026-12-16)
+
+ACCEPT 5/5 (P1-P5; fresh panel agents, same five roles). Acted on before merge:
+- **P1 (found a separate bug, fixed here):** `siem.tokenEnv` could name any server environment variable. It is now limited
+  to `KEYWAY_SIEM_<ORG>_` (the default organization may also use `KEYWAY_SIEM_TOKEN`), checked at `policy set` and before
+  each send. The tsc step runs with npm install scripts off.
+- **P2, P4, P5:** the comment names EnsureSiem (the method that checks `stop`). The deadline drops to 10 s so a server stop
+  fits the 20 s service limit, and a forwarder still closing after it is logged. The side-by-side dispose is now a helper
+  with its own test (`RelpTests.ShutdownStopsExportsSideBySide`).
+- **P3, P4, P5:** the console README gives the local command and says the TypeScript pin is bumped by hand; the module
+  count is corrected; OPERATIONS.md gives the shutdown limit; the Dependabot file has a merge checklist (action SHAs
+  match their tags, the BouncyCastle version in LICENSES/README.md and decision 0007, signature check).
+- Later: a `strictNullChecks` ratchet for the console; a NuGet lock file or trustedSigners for BouncyCastle.
+
+## Vote 13: a relps client certificate, design (2026-12-16)
+
+ACCEPT 5/5 for option B: a generated certificate, per organization, valid for 2 years. Option A (an operator's PKCS#12)
+waits until someone asks; if it comes, its file and password variable go in server flags, never tenant policy. The design
+notes the build must follow:
+- An admin RPC behind `keyway-server siem client-cert [show|rotate|activate] [--tenant ID]`. It creates the certificate
+  on `show` (or `policy set`), not on first use, so the operator can pin it before the first export.
+- Rotation is staged: `rotate` makes a pending certificate and prints both fingerprints for imrelp's
+  `tls.permittedPeer` list; `activate` switches. `siem.clientcert.create`, `.rotate` and `.activate` are audited with
+  the SHA-256 fingerprints.
+- The key goes through KeyFile under the organization's folder (DPAPI on Windows, machine scope for services), and the
+  certificate PEM is stored as plain text. Restoring on another host never regenerates the key without notice: alert,
+  audit and document a rotate-and-re-pin step. The key is never printed.
+- OS crypto only (CertificateRequest, C# 5). ECDSA P-256 with the clientAuth EKU and digitalSignature key usage, and
+  notBefore 1 hour in the past. A LocalCertificateSelectionCallback always returns the organization's certificate. On
+  Windows the key is loaded through a PKCS#12 round trip (SChannel cannot use an ephemeral key).
+- Used for `relps://` and `tls://`. `status` → `margins.siem` shows the fingerprint and the days left. Expiry alerts at
+  30, 7 and 1 days, deduplicated, and tested with Clock.Now.
+- Tests: a loopback SslStream test that requires a client certificate, so Windows runs it too. In
+  `tools/relp-interop.sh`, a second rsyslogd with the default GnuTLS backend and fingerprint auth, a port with the
+  wrong fingerprint that must fail with a TLS error, and SHA1 and SHA256 peers on each backend. The CLI prints only the
+  forms that pass (librelp's source shows SHA1 only).

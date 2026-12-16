@@ -172,6 +172,30 @@ namespace Keyway.Tests
             }
         }
 
+        sealed class SlowStop : IDisposable
+        {
+            readonly int ms; readonly bool fail; public volatile bool Done;
+            public SlowStop(int ms, bool fail) { this.ms = ms; this.fail = fail; }
+            public void Dispose() { Thread.Sleep(ms); if (fail) throw new IOException("collector gone"); Done = true; }
+        }
+
+        [Test]
+        public static void ShutdownStopsExportsSideBySide()
+        {
+            // Vote 12 (P4): server shutdown waits for the slowest tenant, not the sum, within one deadline, and one
+            // tenant that throws does not hold up the others.
+            SlowStop a = new SlowStop(1200, false), b = new SlowStop(1200, false), c = new SlowStop(100, true), d = new SlowStop(8000, false);
+            var w = System.Diagnostics.Stopwatch.StartNew();
+            int late = SiemForwarder.DisposeSideBySide(new List<IDisposable> { a, b, c }, 5000);
+            Assert.Equal(0, late, "all three finished");
+            Assert.True(a.Done && b.Done, "both slow ones closed");
+            Assert.True(w.ElapsedMilliseconds < 2300, "side by side, not one after another: " + w.ElapsedMilliseconds + " ms");
+            w.Restart();
+            late = SiemForwarder.DisposeSideBySide(new List<IDisposable> { new SlowStop(200, false), d }, 1500);
+            Assert.Equal(1, late, "the stuck one is reported");
+            Assert.True(w.ElapsedMilliseconds < 2500, "the deadline holds: " + w.ElapsedMilliseconds + " ms");
+        }
+
         [Test]
         public static void RefusedMessageHoldsTheCursorAndAlerts()
         {

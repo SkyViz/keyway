@@ -5,7 +5,7 @@ The web admin console is in [`../web/`](../web/). The server serves it from `src
 
 ## Stack (panel vote 7, 2026-12-13, accepted 5/5)
 
-- **The modern web platform, with no build step and no third-party code.** The console has eight ES modules
+- **The modern web platform, with no build step and no third-party code.** The console has nine ES modules
   (`web/js/`), one stylesheet and `index.html`. All of them are listed with `<link rel="modulepreload">`, so the
   browser loads them in one round trip even though the server closes every connection. The modern parts are:
   - CSS `@layer`, nesting, container queries, `color-mix()` and `:focus-visible`;
@@ -19,6 +19,8 @@ The web admin console is in [`../web/`](../web/). The server serves it from `src
   - the console has to work air-gapped and fit the strict CSP.
 - **Types:** `// @ts-check` and JSDoc are checked: the CI ubuntu job runs TypeScript 6.0.3 (`tsc -p console/tsconfig.json`,
   no emit) over `web/js`. Keep new code typed the same way; `any` is allowed where a server payload has no type yet.
+  Run it locally with `npx --yes --package=typescript@6.0.3 -- tsc -p console/tsconfig.json`. Dependabot does not see
+  this pin: bump it by hand. `strict` is off for now; turning on `strictNullChecks` is the next step.
 
 ## Rules (tested by `ConsoleWebTests` and `tools/e2e.sh`)
 

@@ -1105,6 +1105,8 @@ namespace Keyway.Server
                     {
                         string json = S(p, "json");
                         Policy np = Policy.Parse(json);
+                        if (np.Siem != null && np.Siem.TokenEnv != null && !SiemForwarder.TokenEnvAllowed(tenant, np.Siem.TokenEnv))
+                            throw new UserFacingException("siem.tokenEnv must name a variable starting with " + SiemForwarder.TokenEnvPrefix(tenant) + (tenant == "default" ? " (or KEYWAY_SIEM_TOKEN)" : ""), "Each organization reads only its own KEYWAY_SIEM_<ORG>_ variables, so one organization cannot send another one's secret to its collector.");
                         if (method == "policy.check") return O("ok", true, "resources", np.Resources.Count, "rules", np.Rules.Count);
                         Files.WriteAtomicText(Path.Combine(TenantDir(tenant), "policy.json"), json);
                         lock (policies) policies[tenant] = np;

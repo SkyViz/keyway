@@ -39,6 +39,8 @@ jobs:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
       - name: console type check (tsc over the @ts-check JSDoc; Node is on the runner, TypeScript pinned)
+        env:
+          npm_config_ignore_scripts: "true"   # typescript has no dependencies or install scripts; refuse any that appear
         run: npx --yes --package=typescript@6.0.3 -- tsc -p console/tsconfig.json
       - name: build, tests (warnings fail)
         run: tools/build.sh test
