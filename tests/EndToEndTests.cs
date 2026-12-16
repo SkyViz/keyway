@@ -312,12 +312,15 @@ namespace Keyway.Tests
             string watched = Path.Combine(TestDir.New("watched"), "app.conf");
             File.WriteAllText(watched, "port=1\n");
             agentHome = NodeHome.Enroll(TestDir.New("agent"), "127.0.0.1:" + srv.ControlPort, Token("agent", null, "office"), "agent", "web-1");
+            // The runbook is a real process: cmd.exe exists only on Windows, /bin/sh everywhere else.
+            string hello = OperatingSystem.IsWindows() ? @"""file"": ""cmd.exe"", ""args"": [""/c"", ""echo"", ""hello-from-runbook""]"
+                                                       : @"""file"": ""/bin/sh"", ""args"": [""-c"", ""echo hello-from-runbook""]";
             File.WriteAllText(Path.Combine(agentHome.Dir, "agent.json"), @"{
   ""heartbeatSeconds"": 1,
   ""checks"": [ { ""name"": ""echo-port"", ""type"": ""tcp"", ""target"": ""127.0.0.1:" + echoPort + @""" },
                 { ""name"": ""dead-port"", ""type"": ""tcp"", ""target"": ""127.0.0.1:1"" } ],
   ""watchFiles"": [ """ + watched.Replace("\\", "\\\\") + @""" ],
-  ""runbooks"": { ""hello"": { ""file"": ""cmd.exe"", ""args"": [""/c"", ""echo"", ""hello-from-runbook""], ""timeoutSeconds"": 20 } }
+  ""runbooks"": { ""hello"": { " + hello + @", ""timeoutSeconds"": 20 } }
 }");
             hooks.Clear();
             agent = new Agent(agentHome);

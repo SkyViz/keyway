@@ -139,7 +139,10 @@ namespace Keyway.Node
     }
 
     /// Linux: /proc/net/tcp and tcp6 list each socket with its owner uid; compare with our effective uid.
-    /// UNTESTED on a real Linux machine in this session (the parser is unit-tested with recorded /proc text).
+    /// Both tables are searched whatever the address family the listener sees: a dual-stack (AF_INET6) socket that
+    /// connects to 127.0.0.1 is listed in tcp6 as ::ffff:127.0.0.1 (.NET's `new TcpClient()` makes exactly that, and
+    /// so do many other programs). Searching tcp alone refused every such client as "no socket owner found".
+    /// Runs against real sockets in the CI ubuntu job (LocalProxyTests.LinuxOwnerCheckSeesOurOwnSockets).
     public sealed class LinuxOwnerCheck : ILocalOwnerCheck
     {
         public string Name { get { return "owner check (Linux /proc/net/tcp uid)"; } }
@@ -151,8 +154,15 @@ namespace Keyway.Node
             try
             {
                 long me = EffectiveUid(ReadFile("/proc/self/status"));
-                string table = ReadFile(client.AddressFamily == AddressFamily.InterNetworkV6 ? "/proc/net/tcp6" : "/proc/net/tcp");
-                long uid = FindUid(table, client, server);
+                long uid = -1;
+                foreach (string path in new string[] { "/proc/net/tcp", "/proc/net/tcp6" })
+                {
+                    string table;
+                    try { table = ReadFile(path); }
+                    catch (FileNotFoundException) { continue; }   // a kernel without IPv6 has no tcp6
+                    uid = FindUid(table, client, server);
+                    if (uid >= 0) break;
+                }
                 if (uid < 0) { detail = "no socket owner found for " + client + " -> " + server; return OwnerResult.Unknown; }
                 if (uid == me) return OwnerResult.SameUser;
                 detail = "the connection belongs to uid " + uid;

@@ -153,8 +153,19 @@ namespace Keyway.Tests
             ServerConfig cfg = new ServerConfig();
             cfg.Listen = "127.0.0.1:0"; cfg.RelayListen = "127.0.0.1:0"; cfg.ConsoleListen = "127.0.0.1:0"; cfg.ApiListen = "127.0.0.1:0"; cfg.MonitorSeconds = 3600;
             KeywayServer.Init(data, cfg);
-            srv = new KeywayServer(data);
-            srv.Start();
+            // Every device in this suite connects from 127.0.0.1, like an office behind one address. On a fast machine
+            // (the Linux CI runner finishes I01-I04 in ~0.2 s; Windows takes ~10 s) that exceeds the per-address
+            // default of 10 new connections/s (burst 20) and the gate resets connections mid-test. The operator's
+            // answer for one shared address is an exemption; it keeps the global cap and the handshake deadline.
+            // The gate itself is tested in GateTests and E2E.E18.
+            string savedExempt = Environment.GetEnvironmentVariable("KEYWAY_GATE_EXEMPT");
+            Environment.SetEnvironmentVariable("KEYWAY_GATE_EXEMPT", "127.0.0.1");
+            try
+            {
+                srv = new KeywayServer(data);
+                srv.Start();
+            }
+            finally { Environment.SetEnvironmentVariable("KEYWAY_GATE_EXEMPT", savedExempt); }
             Assert.True(srv.ApiPort > 0, "API listener on loopback");
             Assert.True(Directory.GetFiles(data, "store.json.pre-v2-*").Length == 1, "C8: backup before the first v2 save");
             server = "127.0.0.1:" + srv.ControlPort;
@@ -314,10 +325,18 @@ namespace Keyway.Tests
                 };
                 UserFacingException e = Assert.Throws<UserFacingException>(delegate { Echo(alice, "secure"); }, "encryption off");
                 Assert.True(e.Message.Contains("disk encryption is off"), "says which check failed: " + e.Message);
-                if (Os.Family == "linux" || Os.Family == "windows" || Os.Family == "macos")
+                if (Os.Family == "windows" || Os.Family == "macos")
                 {
                     bitlocker = "1";
                     Assert.Equal("ping-secure", Echo(alice, "secure"), "compliant device allowed (stale report refreshed automatically)");
+                }
+                else if (Os.Family == "linux")
+                {
+                    // Linux reports the firewall as unknown (its state needs root), so 'staff-secure' (firewall: true)
+                    // must refuse even with the disk encrypted: fail closed, naming the check and why.
+                    bitlocker = "1";
+                    e = Assert.Throws<UserFacingException>(delegate { Echo(alice, "secure"); }, "Linux: firewall unknown");
+                    Assert.True(e.Message.Contains("firewall state could not be checked") && e.Message.Contains("on Linux"), "says which check and why: " + e.Message);
                 }
             }
             finally { PostureCollector.Run = saved; }

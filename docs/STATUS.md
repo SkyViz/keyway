@@ -6,7 +6,7 @@ outside cryptographers. Don't rely on it to protect anything important until it 
 
 Legend: ✅ implemented and covered by a test · ◐ partly implemented (what's missing is listed) · **X** cannot be built
 on WORKSTATION (the blocker is listed in [list X](#list-x-cannot-be-built-here)).
-Feature numbers are from [`../../FEATURES.md`](../../FEATURES.md) Part 4. Tests: `tools/build.sh test` (175 tests, also run with `KEYWAY_CRYPTO=bc`; `tools/e2e.sh` 46 checks)
+Feature numbers are from [`../../FEATURES.md`](../../FEATURES.md) Part 4. Tests: `tools/build.sh test` (176 tests, also run with `KEYWAY_CRYPTO=bc`; `tools/e2e.sh` 46 checks)
 and `tools/e2e.sh` (33 process-level checks, including an HA takeover after a hard kill). Both pass on WORKSTATION
 (Windows 11, .NET 10) with Windows CNG and with BouncyCastle only (`KEYWAY_CRYPTO=bc`, the macOS/BSD path).
 Platforms: [PLATFORMS.md](PLATFORMS.md). Comparison with Tailscale and Twingate: [PARITY.md](PARITY.md).

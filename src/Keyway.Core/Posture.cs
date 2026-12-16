@@ -88,11 +88,15 @@ namespace Keyway.Core
             if (DiskEncrypted && f.DiskEncrypted != true)
                 return f.DiskEncrypted == false ? "disk encryption is off on this device (" + EncName(f.Os) + "); turn it on" : "disk encryption could not be checked on this device";
             if (Firewall && f.Firewall != true)
-                return f.Firewall == false ? "the firewall is off on this device; turn it on" : "the firewall state could not be checked on this device";
+                return f.Firewall == false ? "the firewall is off on this device; turn it on" : "the firewall state could not be checked on this device" + NotReadable(f.Os);
             if (ScreenLock && f.ScreenLock != true)
-                return f.ScreenLock == false ? "the screen lock (password on wake) is off; turn it on" : "the screen lock could not be checked on this device";
+                return f.ScreenLock == false ? "the screen lock (password on wake) is off; turn it on" : "the screen lock could not be checked on this device" + NotReadable(f.Os);
             return null;
         }
+
+        // Linux reports firewall and screen lock as unknown on purpose (ufw/nft state needs root; screen lockers vary),
+        // so a rule that requires them always refuses Linux devices. Say so, so nobody hunts for a setting to change.
+        static string NotReadable(string os) { return os == "linux" ? " (Keyway cannot read this on Linux, so a rule that requires it refuses Linux devices)" : ""; }
 
         static string EncName(string os) { return os == "windows" ? "BitLocker" : os == "macos" ? "FileVault" : os == "linux" ? "LUKS" : "full-disk encryption"; }
 

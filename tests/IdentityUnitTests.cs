@@ -50,6 +50,8 @@ namespace Keyway.Tests
             Assert.True(r.Check(f, Now).Contains("could not be checked"), "unknown = refused");
             f.DiskEncrypted = true; f.Os = "macos"; f.OsVersion = "14.5";
             Assert.True(r.Check(f, Now).Contains("not an allowed OS"), "OS not listed");
+            f.Os = "linux"; f.OsVersion = "6.8.0"; f.Firewall = null;   // what PostureCollector reports on Linux
+            Assert.True(r.Check(f, Now).Contains("firewall state could not be checked") && r.Check(f, Now).Contains("on Linux"), "Linux firewall unknown = refused, and says why: " + r.Check(f, Now));
             Assert.True(PostureRequirement.CompareVersions("5.15.0", "5.15") == 0 && PostureRequirement.CompareVersions("6.1", "5.15") > 0, "version compare");
             Assert.True(new PostureRequirement().Validate().Count > 0, "empty requirement rejected");
             PostureFacts bad = PostureFacts.FromJson((JsonObject)JsonNode.Parse("{\"os\":\"Windows; rm\",\"osVersion\":\"x\",\"diskEncrypted\":\"yes\"}"));
