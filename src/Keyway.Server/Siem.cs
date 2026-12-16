@@ -605,7 +605,12 @@ namespace Keyway.Server
                 }
             }
             using (X509Certificate2 a = st.Read(false)) using (X509Certificate2 n = st.Read(true))
-                return O("active", SiemClientCert.Describe(a), "pending", SiemClientCert.Describe(n), "permittedPeer", SiemClientCert.PermittedPeer(a, n));
+            {
+                // The scheme in use, so the CLI prints the rsyslog line for that input: imtcp for tls://, imrelp for relps:// (vote 16).
+                Policy pol = PolicyFor(tenant);
+                string scheme = pol == null || pol.Siem == null || pol.Siem.Syslog == null ? null : pol.Siem.Syslog.Split(new[] { "://" }, 2, StringSplitOptions.None)[0];
+                return O("active", SiemClientCert.Describe(a), "pending", SiemClientCert.Describe(n), "permittedPeer", SiemClientCert.PermittedPeer(a, n), "scheme", scheme);
+            }
         }
 
         /// Expiry warnings at 30, 7 and 1 days left, each once per certificate (alert and siem.clientcert.expiring).

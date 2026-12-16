@@ -504,7 +504,10 @@ Offline tools
                         Console.WriteLine("  SHA-256 " + x["sha256"] + "  (audit and inventory; imrelp pins SHA-1)");
                         Console.WriteLine("  expires " + DateTimeOffset.FromUnixTimeSeconds((long)x["notAfter"]).UtcDateTime.ToString("u") + " (" + x["daysLeft"] + " days)");
                     }
-                    Console.WriteLine("rsyslog imrelp input: tls.authmode=\"fingerprint\" " + r["permittedPeer"]);
+                    string pp = (string)r["permittedPeer"], scheme = (string)r["scheme"];
+                    // The line for the input that receives this scheme; both when no tls:// or relps:// target is set yet.
+                    if (scheme != "tls") Console.WriteLine("rsyslog imrelp input: tls.authmode=\"fingerprint\" " + pp);
+                    if (scheme != "relps") Console.WriteLine("rsyslog imtcp input: streamDriver.mode=\"1\" streamDriver.authMode=\"x509/fingerprint\" " + pp.Substring(4));
                 }
                 else Cli.Print(r);
             }

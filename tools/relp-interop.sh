@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# RELP interop check (STATUS.md follow-up for R4): the real keyway-server exports its audit log to a real rsyslog
-# imrelp, as separate processes on 127.0.0.1 only. Linux only; needs rsyslogd with the imrelp module (Debian/Ubuntu
-# package rsyslog-relp) and openssl. The CI ubuntu job runs it after tools/build.sh.
+# SIEM interop check (STATUS.md follow-ups R4 and vote 16): the real keyway-server exports its audit log to a real rsyslog
+# (imrelp, imudp, imtcp), as separate processes on 127.0.0.1 only. Linux only; needs rsyslogd with imrelp and both TLS
+# drivers (Debian/Ubuntu packages rsyslog-relp, rsyslog-gnutls, rsyslog-openssl) and openssl. The CI ubuntu job runs it
+# after tools/build.sh.
 #
 # What it checks:
 #   1. relp://: every audit entry arrives once, as RFC 5424 (facility 13, app keyway, msgid = action, JSON body).
@@ -13,10 +14,14 @@
 #      fallback); after switching back to the good collector the held entries arrive.
 #   5. Vote 13: the organization's client certificate against imrelp fingerprint auth on the default GnuTLS and on the
 #      OpenSSL backend: accepted when pinned, refused with no certificate or another pin, and a staged rotation.
+#   6. Vote 16: plain syslog against rsyslog imudp and imtcp. udp:// trims an entry over 2 KB to one valid record; tcp://
+#      keeps it whole (octet counting); an imtcp restart loses at most the batch in flight. tls:// to imtcp on GnuTLS
+#      and OpenSSL: the collector's name and CA are checked, and the generated client certificate works with
+#      x509/fingerprint (the pin the CLI prints for tls://) and x509/name, with refusals and a staged rotation.
 # rsyslogd runs unprivileged with its own config in a temp folder. On Ubuntu its AppArmor profile only lets it read
 # /etc/rsyslog*: unload that profile first (the CI job does), or run this where rsyslogd is not confined.
 #
-# Usage: tools/build.sh && tools/relp-interop.sh   (ports 17543-17545 and 17560-17569; override with KW_BASE, KW_RELP_BASE)
+# Usage: tools/build.sh && tools/relp-interop.sh   (ports 17543-17545 and 17560-17581; override with KW_BASE, KW_RELP_BASE)
 set -u
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 cd "$(dirname "$0")/.."
@@ -281,6 +286,129 @@ UNEXPECTED2=$(cat "$W/rsyslog2.log" "$W/rsyslog3.log" 2>/dev/null | grep -iE 'er
 [ -z "$UNEXPECTED2" ] && ok "the fingerprint collectors logged errors only on the ports meant to refuse ($P_FPBAD, $P_O256)" \
   || { echo "$UNEXPECTED2" | head -5; bad "failed: errors on the good fingerprint ports"; }
 kill "$RPID2" "$RPID3" 2>/dev/null
+
+step "syslog over UDP, TCP and TLS to rsyslog imudp and imtcp (vote 16)"
+# Two more rsyslogd, one per TLS library: rs4 has imudp, plain imtcp and imtcp on GnuTLS (server-only TLS, a collector
+# for another name, one from an untrusted CA, x509/fingerprint and x509/name); rs5 has imtcp on OpenSSL.
+P_UDP=$((R+10)); P_TCP=$((R+11)); P_GTLS=$((R+12)); P_GNAME=$((R+13)); P_GCA=$((R+14)); P_GFP=$((R+15)); P_GFPBAD=$((R+16))
+P_GXN=$((R+17)); P_GXNBAD=$((R+18)); P_OTLS=$((R+19)); P_OFPT=$((R+20)); P_OFPTBAD=$((R+21))
+TPEER=$(echo "$NEW" | sed 's/^tls\.//')            # the active certificate's pin, in imtcp's form (no "tls." prefix)
+OPEER=$(echo "$OTHER" | sed 's/^tls\.//')          # another certificate's pin
+CNAME=$($KS siem client-cert --data "$W/srv" 2>&1 | sed -n 's/^Active: CN=//p')
+# x509/name, and OpenSSL in fingerprint mode, check the chain: the collector lists Keyway's certificate as trusted.
+{ cat "$W/pki/test-ca.pem"; $KS siem client-cert --pem --data "$W/srv"; } > "$W/pki/kw-ca.pem"
+tin() # DRIVER PORT RULESET AUTH CAFILE CERT [PEERS] -> one imtcp TLS input
+{
+  printf 'input(type="imtcp" address="127.0.0.1" port="%s" ruleset="%s" streamDriver.name="%s" streamDriver.mode="1"\n' "$2" "$3" "$1"
+  printf '      streamDriver.authMode="%s" streamDriver.CAFile="%s" streamDriver.CertFile="%s/pki/%s.pem" streamDriver.KeyFile="%s/pki/%s.key" %s)\n' "$4" "$5" "$W" "$6" "$W" "$6" "${7:-}"
+}
+rs4conf() # GFP-PEERS
+{
+  { printf 'global(workDirectory="%s/rs4")\nmodule(load="imudp")\nmodule(load="imtcp")\n' "$W"
+    echo 'template(name="kw" type="string" string="%syslogfacility% %syslogseverity% %app-name% %msgid% %msg%\n")'
+    for n in udp tcp gtls gname gca gfp gfpbad gxn gxnbad; do printf 'ruleset(name="%s") { action(type="omfile" file="%s/got-%s.log" template="kw") }\n' $n "$W" $n; done
+    printf 'input(type="imudp" address="127.0.0.1" port="%s" ruleset="udp")\ninput(type="imtcp" address="127.0.0.1" port="%s" ruleset="tcp")\n' $P_UDP $P_TCP
+    tin gtls $P_GTLS gtls anon "$W/pki/test-ca.pem" good
+    tin gtls $P_GNAME gname anon "$W/pki/test-ca.pem" wrongname
+    tin gtls $P_GCA gca anon "$W/pki/other-ca.pem" otherca
+    tin gtls $P_GFP gfp x509/fingerprint "$W/pki/test-ca.pem" good "$1"
+    tin gtls $P_GFPBAD gfpbad x509/fingerprint "$W/pki/test-ca.pem" good "$OPEER"
+    tin gtls $P_GXN gxn x509/name "$W/pki/kw-ca.pem" good "permittedPeer=[\"$CNAME\"]"
+    tin gtls $P_GXNBAD gxnbad x509/name "$W/pki/kw-ca.pem" good 'permittedPeer=["keyway-siem-nobody"]'; } > "$W/rs4.conf"
+}
+rs4conf "$TPEER"
+{ printf 'global(workDirectory="%s/rs5")\nmodule(load="imtcp")\n' "$W"
+  echo 'template(name="kw" type="string" string="%syslogfacility% %syslogseverity% %app-name% %msgid% %msg%\n")'
+  for n in otls ofpt ofptbad; do printf 'ruleset(name="%s") { action(type="omfile" file="%s/got-%s.log" template="kw") }\n' $n "$W" $n; done
+  tin ossl $P_OTLS otls anon "$W/pki/test-ca.pem" good
+  tin ossl $P_OFPT ofpt x509/fingerprint "$W/pki/kw-ca.pem" good "$TPEER"
+  tin ossl $P_OFPTBAD ofptbad x509/fingerprint "$W/pki/kw-ca.pem" good "$OPEER"; } > "$W/rs5.conf"
+mkdir -p "$W/rs4" "$W/rs5"
+"$RSYSLOGD" -N1 -f "$W/rs4.conf" > "$W/rs4-check.txt" 2>&1 && "$RSYSLOGD" -N1 -f "$W/rs5.conf" >> "$W/rs4-check.txt" 2>&1 || { cat "$W/rs4-check.txt" "$W/rs4.conf"; die "rsyslogd rejects the imudp/imtcp configs"; }
+RPID4=$(start_rs "$W/rs4.conf" "$W/rsyslog4.log" "$W/rs4/pid" $P_GXNBAD) && RPID5=$(start_rs "$W/rs5.conf" "$W/rsyslog5.log" "$W/rs5/pid" $P_OFPTBAD) \
+  && ok "two more rsyslogd: imudp, imtcp and imtcp+GnuTLS (ports $P_UDP-$P_GXNBAD), imtcp+OpenSSL (ports $P_OTLS-$P_OFPTBAD)" \
+  || { cat "$W/rsyslog4.log" "$W/rsyslog5.log"; die "the imudp/imtcp rsyslogd did not start"; }
+trap 'kill $RPID4 $RPID5 2>/dev/null; cleanup' EXIT
+# One entry over 2 KB: an agent token with 32 tags of 63 characters.
+BIGTAGS=$(for i in $(seq -w 1 32); do printf 'tag:t%s-%s,' "$i" "$(printf 'x%.0s' $(seq 59))"; done); BIGTAGS=${BIGTAGS%,}
+big() { $KS token create --kind agent --tags "$BIGTAGS" --data "$W/srv" > /dev/null 2>&1; }
+LONGTAG="t32-$(printf 'x%.0s' $(seq 59))"
+refused_log() # LOG WHAT MARK: Keyway counts a failure, and the collector logged why after MARK (imtcp's lines do not name the port)
+{
+  local f0=$(failures)
+  tokens 900 1 >/dev/null
+  for i in $(seq 200); do [ "$(failures)" -gt "$f0" ] 2>/dev/null && tail -n +"$(( $3 + 1 ))" "$1" | grep -qiE "$2" && break; sleep 0.2; done
+  [ "$(failures)" -gt "$f0" ] 2>/dev/null && tail -n +"$(( $3 + 1 ))" "$1" | grep -qiE "$2"
+}
+
+siem "udp://127.0.0.1:$P_UDP" && tokens 1000 5 && big && wait_count 6 30 "$W/got-udp.log" \
+  && [ "$(grep -c '"truncated":true' "$W/got-udp.log")" = 1 ] && ! grep -q "$LONGTAG" "$W/got-udp.log" \
+  && ok "udp:// to imudp: 6 entries, each one valid RFC 5424 record; the 2 KB+ one arrived trimmed (details dropped, \"truncated\")" \
+  || bad "failed: udp delivery ($(count "$W/got-udp.log") of 6)"
+siem "tcp://127.0.0.1:$P_TCP" && tokens 1010 5 && big && wait_count 6 30 "$W/got-tcp.log" \
+  && grep -q "$LONGTAG" "$W/got-tcp.log" && ! grep -q '"truncated"' "$W/got-tcp.log" \
+  && ok "tcp:// to imtcp: 6 entries, each one record (octet counting), the 2 KB+ one whole" || bad "failed: tcp delivery ($(count "$W/got-tcp.log") of 6)"
+# TCP and TLS syslog have no application-level ack (STATUS F56): a collector that dies can take the batch in flight.
+F3=$(failures)
+kill "$RPID4" 2>/dev/null; wait "$RPID4" 2>/dev/null; for i in $(seq 50); do listening $P_TCP || break; sleep 0.2; done
+tokens 1020 1; sleep 2; tokens 1021 1
+for i in $(seq 100); do [ "$(failures)" -gt "$F3" ] 2>/dev/null && break; sleep 0.2; done
+RPID4=$(start_rs "$W/rs4.conf" "$W/rsyslog4.log" "$W/rs4/pid" $P_GXNBAD) || die "rs4 did not restart"
+wait_count 8 30 "$W/got-tcp.log"; GOT=$(count "$W/got-tcp.log"); LOST=$((8 - GOT))
+[ "$(failures)" -gt "$F3" ] 2>/dev/null && [ "$LOST" -ge 0 ] && [ "$LOST" -le 1 ] \
+  && ok "imtcp restart: $LOST of the 2 entries written meanwhile lost (at most the batch in flight, as documented), the rest resent" \
+  || bad "failed: tcp after restart ($GOT of 8, failures $F3 -> $(failures))"
+
+siem "tls://127.0.0.1:$P_GTLS" && tokens 1030 3 && wait_count 3 30 "$W/got-gtls.log" \
+  && ok "tls:// to imtcp on GnuTLS (collector certificate from the trusted CA): 3 entries" || bad "failed: tls delivery ($(count "$W/got-gtls.log") of 3)"
+M=$(mark "$W/server.log"); siem "tls://127.0.0.1:$P_GNAME"
+refused_log "$W/server.log" "NameMismatch" "$M" && [ ! -s "$W/got-gname.log" ] \
+  && ok "tls:// to a collector certificate for another name: refused (NameMismatch), nothing delivered, no plaintext" || bad "failed: tls wrong-name collector"
+M=$(mark "$W/server.log"); siem "tls://127.0.0.1:$P_GCA"
+refused_log "$W/server.log" "UntrustedRoot|PartialChain|ChainErrors|certificate chain" "$M" && [ ! -s "$W/got-gca.log" ] \
+  && ok "tls:// to a collector certificate from an untrusted CA: refused (chain error), nothing delivered" || bad "failed: tls untrusted-CA collector"
+siem "tls://127.0.0.1:$P_GTLS" && wait_count 5 60 "$W/got-gtls.log" \
+  && ok "back to the good tls:// collector: the 2 held entries arrived" || bad "failed: tls held entries ($(count "$W/got-gtls.log") of 5)"
+
+siemc "tls://127.0.0.1:$P_GFP"
+OUT=$($KS siem client-cert --data "$W/srv" 2>&1)
+echo "$OUT" | grep -q '^rsyslog imtcp input: streamDriver.mode="1" streamDriver.authMode="x509/fingerprint" permittedPeer=\["SHA1:' \
+  && ! echo "$OUT" | grep -q imrelp && [ "$(echo "$OUT" | grep '^rsyslog imtcp' | grep -o 'permittedPeer=\[.*\]')" = "$TPEER" ] \
+  && ok "for tls:// the CLI prints the imtcp line (not imrelp's), with the pin configured here" || bad "failed: CLI line for tls:// ($OUT)"
+tokens 1040 2 && wait_count 2 30 "$W/got-gfp.log" \
+  && ok "tls:// with the generated certificate to imtcp+GnuTLS x509/fingerprint: accepted, 2 entries" || bad "failed: imtcp fingerprint delivery ($(count "$W/got-gfp.log") of 2)"
+M=$(mark "$W/rsyslog4.log"); siem "tls://127.0.0.1:$P_GFP"
+refused_log "$W/rsyslog4.log" "certificate|peer" "$M" && [ "$(count "$W/got-gfp.log")" = 2 ] \
+  && ok "no client certificate: imtcp x509/fingerprint refuses (logged), nothing delivered" || bad "failed: tls without a client certificate was not refused"
+M=$(mark "$W/rsyslog4.log"); siemc "tls://127.0.0.1:$P_GFPBAD"
+refused_log "$W/rsyslog4.log" "fingerprint|permitted|not allowed" "$M" && [ ! -s "$W/got-gfpbad.log" ] \
+  && ok "another pinned fingerprint: imtcp refuses (logged), nothing delivered" || bad "failed: imtcp with another pin was not refused"
+siemc "tls://127.0.0.1:$P_GXN" && tokens 1042 2 && wait_count 4 60 "$W/got-gxn.log" \
+  && ok "imtcp+GnuTLS x509/name with the certificate's name ($CNAME): accepted, the 2 held and 2 new entries" || bad "failed: x509/name delivery ($(count "$W/got-gxn.log") of 4)"
+M=$(mark "$W/rsyslog4.log"); siemc "tls://127.0.0.1:$P_GXNBAD"
+refused_log "$W/rsyslog4.log" "name|permitted|not allowed" "$M" && [ ! -s "$W/got-gxnbad.log" ] \
+  && ok "x509/name with another name: refused (logged), nothing delivered" || bad "failed: x509/name with a wrong name was not refused"
+
+siem "tls://127.0.0.1:$P_OTLS" && tokens 1050 2 && wait_count 3 60 "$W/got-otls.log" \
+  && ok "tls:// to imtcp on OpenSSL: the held entry and 2 new arrived" || bad "failed: OpenSSL tls delivery ($(count "$W/got-otls.log") of 3)"
+siemc "tls://127.0.0.1:$P_OFPT" && tokens 1052 2 && wait_count 2 30 "$W/got-ofpt.log" \
+  && ok "imtcp+OpenSSL x509/fingerprint (Keyway's certificate also in its CA file): accepted" || bad "failed: OpenSSL imtcp fingerprint ($(count "$W/got-ofpt.log") of 2)"
+M=$(mark "$W/rsyslog5.log"); siemc "tls://127.0.0.1:$P_OFPTBAD"
+refused_log "$W/rsyslog5.log" "fingerprint|permitted|not allowed|certificate" "$M" && [ ! -s "$W/got-ofptbad.log" ] \
+  && ok "imtcp+OpenSSL with another pin: refused (logged), nothing delivered" || bad "failed: OpenSSL imtcp with another pin was not refused"
+siemc "tls://127.0.0.1:$P_OFPT" && wait_count 3 30 "$W/got-ofpt.log" && ok "back to the pinned OpenSSL collector: the held entry arrived" || bad "failed: OpenSSL held entry ($(count "$W/got-ofpt.log") of 3)"
+
+# Staged rotation on tls://, as for relps://: both pins on the GnuTLS fingerprint input, old then new certificate accepted.
+ROT=$($KS siem client-cert rotate --data "$W/srv" 2>&1)
+TBOTH=$(echo "$ROT" | grep '^rsyslog imtcp' | grep -o 'permittedPeer=\[.*\]')
+siem "tls://127.0.0.1:$P_OTLS"   # park on rs5 while rs4 restarts
+kill "$RPID4" 2>/dev/null; wait "$RPID4" 2>/dev/null; for i in $(seq 50); do listening $P_GFP || break; sleep 0.2; done
+rs4conf "$TBOTH"; RPID4=$(start_rs "$W/rs4.conf" "$W/rsyslog4.log" "$W/rs4/pid" $P_GXNBAD) || die "rs4 did not restart"
+B2=$(count "$W/got-gfp.log")
+[ "$(echo "$TBOTH" | grep -o SHA1 | wc -l)" = 2 ] && siemc "tls://127.0.0.1:$P_GFP" && tokens 1060 2 && wait_count $((B2 + 2)) 30 "$W/got-gfp.log" \
+  && $KS siem client-cert activate --data "$W/srv" > /dev/null 2>&1 && tokens 1062 2 && wait_count $((B2 + 4)) 30 "$W/got-gfp.log" \
+  && ok "tls:// staged rotation: both pins printed in imtcp's form; the old and then the new certificate accepted" || bad "failed: tls:// rotation ($(count "$W/got-gfp.log") of $((B2 + 4)))"
+kill "$RPID4" "$RPID5" 2>/dev/null
 
 # Errors are expected only on the two collectors Keyway must refuse. On the good ones, Keyway ends each session with
 # RELP close (and TLS close_notify), so rsyslog has nothing to complain about.
