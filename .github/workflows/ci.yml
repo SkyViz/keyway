@@ -50,10 +50,10 @@ jobs:
         run: for t in OpsE2E.O19_ OpsE2E.O21_ RelpTests.ClientCertificateGoesToTheCollector; do dotnet bin/keyway-tests.dll "$t" | tee one.log; grep -q -- "---- 1 passed, 0 failed, 1 total" one.log || exit 1; done
       - name: process-level e2e
         run: tools/e2e.sh 2>&1 | tee e2e.log
-      - name: RELP interop with a real rsyslog imrelp
+      - name: SIEM interop with a real rsyslog (imrelp, imudp, imtcp on GnuTLS and OpenSSL)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends rsyslog rsyslog-relp
+          sudo apt-get install -y -qq --no-install-recommends rsyslog rsyslog-relp rsyslog-gnutls rsyslog-openssl
           # Ubuntu's AppArmor profile limits rsyslogd to its own config and /var/log; the check runs it from a temp folder.
           if [ -e /etc/apparmor.d/usr.sbin.rsyslogd ]; then sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.rsyslogd || true; fi
           tools/relp-interop.sh 2>&1 | tee relp.log

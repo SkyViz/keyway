@@ -504,7 +504,15 @@ Offline tools
                         Console.WriteLine("  SHA-256 " + x["sha256"] + "  (audit and inventory; imrelp pins SHA-1)");
                         Console.WriteLine("  expires " + DateTimeOffset.FromUnixTimeSeconds((long)x["notAfter"]).UtcDateTime.ToString("u") + " (" + x["daysLeft"] + " days)");
                     }
-                    Console.WriteLine("rsyslog imrelp input: tls.authmode=\"fingerprint\" " + r["permittedPeer"]);
+                    string pp = (string)r["permittedPeer"], scheme = (string)r["scheme"];
+                    // The line for the input that receives this scheme; both when no tls:// or relps:// target is set yet.
+                    if (scheme != "tls") Console.WriteLine("rsyslog imrelp input: tls.authmode=\"fingerprint\" " + pp);
+                    if (scheme != "relps")
+                    {
+                        // gtls on purpose: rsyslog 8.2512's ossl imtcp driver does not reliably check permittedPeer (relp-interop.sh).
+                        Console.WriteLine("rsyslog imtcp input: streamDriver.name=\"gtls\" streamDriver.mode=\"1\" streamDriver.authMode=\"x509/fingerprint\" " + pp.Substring(4));
+                        Console.WriteLine("  (the GnuTLS driver on purpose: rsyslog's OpenSSL driver for imtcp does not reliably check permittedPeer)");
+                    }
                 }
                 else Cli.Print(r);
             }

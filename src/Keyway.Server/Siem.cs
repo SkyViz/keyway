@@ -21,6 +21,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
+using System.Threading.Tasks;
 using Keyway.Core;
 
 namespace Keyway.Server
@@ -37,7 +38,9 @@ namespace Keyway.Server
         readonly object wake = new object();
         volatile bool stop, pending;
         long offset;
-        public long Sent, Failures;
+        public long Sent, Failures, Reconnects;
+        /// Tests and diagnostics: the collector has ended the current tcp:// or tls:// connection (seen at the next batch).
+        public bool ConnectionEnded { get { Task<int> w = watch; return w != null && w.IsCompleted; } }
         public long Offset { get { return Interlocked.Read(ref offset); } }
         /// R4: Clock.Unix() when the export first fell behind the audit log (0 = caught up). The server alerts on its age.
         public long BehindSince;
@@ -51,6 +54,12 @@ namespace Keyway.Server
         /// the host name and revocation. Not reachable from policy or configuration.
         public RemoteCertificateValidationCallback CollectorCheck;
         Stream stream; TcpClient tcp; UdpClient udp; string connectedTo;
+        /// tcp:// and tls:// collectors never send data, so one read stays open on the connection; when it completes, the
+        /// collector closed it or refused us. Under TLS 1.3 that read is the only way to see a refused client certificate:
+        /// the collector checks it after our side of the handshake is done, and the writes after that would be lost.
+        Task<int> watch; readonly byte[] watchBuf = new byte[512];
+        /// How long a new tcp:// or tls:// connection waits for such a refusal before the first write: four connect times, within these.
+        public static int SettleMinMs = 300, SettleMaxMs = 3000, SyslogTimeoutMs = 15000;   // tests shorten the timeout
 
         public SiemForwarder(string auditPath, string tenant, string cursorPath, Func<PolicySiem> settings, Action<string> alert)
         {
@@ -211,13 +220,28 @@ namespace Keyway.Server
                 }
                 return;
             }
+            Task<int> w = watch;   // Close() on another thread can null the field
+            if (stream != null && w != null && w.IsCompleted && !(w.Status == TaskStatus.RanToCompletion && w.Result > 0))
+            {
+                string keep = connectedTo; Close(); connectedTo = keep;   // the collector ended the connection between batches: a new one, quietly
+                Interlocked.Increment(ref Reconnects);   // shown in status (margins.siem.reconnects): a collector that drops every connection stands out
+                Log.Debug("siem: the collector closed an idle connection; reconnecting");
+            }
             if (stream == null)
             {
-                tcp = new TcpClient(); tcp.NoDelay = true; tcp.SendTimeout = 15000; tcp.ReceiveTimeout = 15000;   // a stalled collector can't hang the export
+                tcp = new TcpClient(); tcp.NoDelay = true; tcp.SendTimeout = SyslogTimeoutMs; tcp.ReceiveTimeout = SyslogTimeoutMs;   // a stalled collector can't hang the export
+                System.Diagnostics.Stopwatch rtt = System.Diagnostics.Stopwatch.StartNew();
                 if (!tcp.ConnectAsync(u.Host, u.Port).Wait(10000)) throw new IOException("timed out connecting to " + u.Host);
+                long connectMs = rtt.ElapsedMilliseconds;
                 stream = tcp.GetStream();
-                if (u.Scheme == "tls") stream = OpenTls(stream, u.Host, mine, CollectorCheck);
+                SslStream ssl = u.Scheme == "tls" ? OpenTls(stream, u.Host, mine, CollectorCheck) : null;
+                if (ssl != null) stream = ssl;
+                Watch();
+                // Deliberate: the export thread waits here once per new connection, so a refusal (TLS 1.3 client certificate)
+                // or an accept-then-close (imtcp over MaxSessions) is seen before anything is written. Do not remove it.
+                Task.WhenAny(watch, Task.Delay((int)Math.Min(SettleMaxMs, Math.Max(SettleMinMs, 4 * connectMs)))).Wait();
             }
+            Check(mine != null);
             StringBuilder sb = new StringBuilder();
             foreach (JsonObject e in batch) { string m = Syslog(e); sb.Append(Encoding.UTF8.GetByteCount(m)).Append(' ').Append(m); }   // RFC 6587 octet counting
             byte[] all = Encoding.UTF8.GetBytes(sb.ToString());
@@ -436,12 +460,32 @@ namespace Keyway.Server
             if ((int)r.StatusCode >= 300) throw new IOException("SIEM endpoint answered " + (int)r.StatusCode);
         }
 
+        void Watch()
+        {
+            watch = stream.ReadAsync(watchBuf, 0, watchBuf.Length);
+            watch.ContinueWith(delegate (Task<int> t) { Exception x = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+        }
+
+        /// Before the first write on a new connection: did the collector close it or refuse us? Then nothing is written,
+        /// the batch stays in the audit log, and it counts as a failure. (A close between batches just reconnects.)
+        void Check(bool withCert)
+        {
+            Task<int> w = watch;
+            if (w == null || !w.IsCompleted) return;
+            // Syslog collectors send nothing; bytes that do arrive are discarded unread, on purpose (no protocol to parse).
+            if (w.Status == TaskStatus.RanToCompletion && w.Result > 0) { Watch(); return; }
+            string why = w.IsFaulted ? w.Exception.GetBaseException().Message : "the collector closed the connection";
+            if (withCert) why += "; if this persists, check the collector's permittedPeer against `keyway-server siem client-cert`";
+            Close();
+            throw new IOException(why + " (nothing written on that connection)");
+        }
+
         void Close()
         {
             try { if (stream != null) stream.Dispose(); } catch (Exception) { }
             try { if (tcp != null) tcp.Dispose(); } catch (Exception) { }
             try { if (udp != null) udp.Dispose(); } catch (Exception) { }
-            stream = null; tcp = null; udp = null; connectedTo = null;
+            stream = null; tcp = null; udp = null; connectedTo = null; watch = null;
         }
 
         /// The export thread owns the RELP stream: wait for it to stop before closing, so "close" never shares the stream
@@ -516,7 +560,7 @@ namespace Keyway.Server
             SiemForwarder f = SiemFor(tenant);
             if (f == null || pol.Siem == null) return null;
             long behind = f.BehindSince;
-            return O("behindSeconds", behind == 0 ? 0 : Clock.Unix() - behind, "maxLagMinutes", pol.Siem.MaxLagMinutes > 0 ? pol.Siem.MaxLagMinutes : 15, "sent", f.Sent, "failures", f.Failures,
+            return O("behindSeconds", behind == 0 ? 0 : Clock.Unix() - behind, "maxLagMinutes", pol.Siem.MaxLagMinutes > 0 ? pol.Siem.MaxLagMinutes : 15, "sent", f.Sent, "failures", f.Failures, "reconnects", f.Reconnects,
                 "clientCert", pol.Siem.ClientCert == "generated" ? SiemCertMargin(tenant) : null);   // vote 13
         }
 
@@ -609,7 +653,12 @@ namespace Keyway.Server
                 }
             }
             using (X509Certificate2 a = st.Read(false)) using (X509Certificate2 n = st.Read(true))
-                return O("active", SiemClientCert.Describe(a), "pending", SiemClientCert.Describe(n), "permittedPeer", SiemClientCert.PermittedPeer(a, n));
+            {
+                // The scheme in use, so the CLI prints the rsyslog line for that input: imtcp for tls://, imrelp for relps:// (vote 16).
+                Policy pol = PolicyFor(tenant);
+                string scheme = pol == null || pol.Siem == null || pol.Siem.Syslog == null ? null : pol.Siem.Syslog.Split(new[] { "://" }, 2, StringSplitOptions.None)[0];
+                return O("active", SiemClientCert.Describe(a), "pending", SiemClientCert.Describe(n), "permittedPeer", SiemClientCert.PermittedPeer(a, n), "scheme", scheme);
+            }
         }
 
         /// Expiry warnings at 30, 7 and 1 days left, each once per certificate (alert and siem.clientcert.expiring).
