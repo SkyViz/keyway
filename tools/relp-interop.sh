@@ -401,6 +401,29 @@ refused_log "$W/rsyslog5.log" "fingerprint|permitted|not allowed|certificate" "$
   && ok "imtcp+OpenSSL with another pin: refused (logged), nothing delivered" \
   || { bad "failed: OpenSSL imtcp with another pin was not refused (failures now $(failures); got-ofptbad.log $(count "$W/got-ofptbad.log"))"; echo "-- rsyslog5.log after the mark --"; tail -n +"$((M + 1))" "$W/rsyslog5.log" | head -20; echo "-- server.log siem lines --"; grep "siem" "$W/server.log" | tail -8; }
 siemc "tls://127.0.0.1:$P_OFPT" && wait_count 3 30 "$W/got-ofpt.log" && ok "back to the pinned OpenSSL collector: the held entry arrived" || bad "failed: OpenSSL held entry ($(count "$W/got-ofpt.log") of 3)"
+# Diagnosis (no pass/fail yet): does rsyslog's OpenSSL imtcp enforce permittedPeer when its fingerprint input is the only
+# input of a rsyslogd, and does the TLS version matter? A test certificate that is not pinned, through openssl s_client.
+P_OISO=$((R+22))
+{ printf 'global(workDirectory="%s/rs6")\nmodule(load="imtcp")\n' "$W"
+  echo 'template(name="kw" type="string" string="%syslogfacility% %syslogseverity% %app-name% %msgid% %msg%\n")'
+  printf 'ruleset(name="oiso") { action(type="omfile" file="%s/got-oiso.log" template="kw") }\n' "$W"
+  tin ossl $P_OISO oiso x509/fingerprint "$W/pki/kw-ca.pem" good "$OPEER"; } > "$W/rs6.conf"
+mkdir -p "$W/rs6"
+if RPID6=$(start_rs "$W/rs6.conf" "$W/rsyslog6.log" "$W/rs6/pid" $P_OISO); then
+  for v in tls1_2 tls1_3; do
+    before=$(wc -l < "$W/got-oiso.log" 2>/dev/null || echo 0)
+    { printf '<13>1 - - probe - - - %s\n' "$v"; sleep 1; } | timeout 10 openssl s_client -quiet -$v -connect 127.0.0.1:$P_OISO \
+        -cert "$W/pki/good.pem" -key "$W/pki/good.key" -CAfile "$W/pki/test-ca.pem" > "$W/oiso-$v.txt" 2>&1
+    after=$(wc -l < "$W/got-oiso.log" 2>/dev/null || echo 0)
+    echo "  info OpenSSL imtcp alone, unpinned client certificate over $v: $((after - before)) line(s) accepted"
+  done
+  siemc "tls://127.0.0.1:$P_OISO"; tokens 1060 1; sleep 5
+  echo "  info OpenSSL imtcp alone, Keyway with an unpinned certificate: $(count "$W/got-oiso.log" 2>/dev/null) Keyway entries accepted"
+  echo "-- rsyslog6.log --"; head -20 "$W/rsyslog6.log"
+  echo "-- the config --"; cat "$W/rs6.conf"
+  kill "$RPID6" 2>/dev/null
+else echo "  info the isolated OpenSSL rsyslogd did not start"; cat "$W/rsyslog6.log"; fi
+siemc "tls://127.0.0.1:$P_OFPT"; wait_count 4 30 "$W/got-ofpt.log"
 
 # Staged rotation on tls://, as for relps://: both pins on the GnuTLS fingerprint input, old then new certificate accepted.
 ROT=$($KS siem client-cert rotate --data "$W/srv" 2>&1)
