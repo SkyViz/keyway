@@ -398,8 +398,9 @@ siem "tls://127.0.0.1:$P_OTLS" && tokens 1050 2 && wait_count 3 60 "$W/got-otls.
 siemc "tls://127.0.0.1:$P_OFPT" && tokens 1052 2 && wait_count 2 30 "$W/got-ofpt.log" \
   && ok "imtcp+OpenSSL x509/fingerprint (Keyway's certificate also in its CA file): accepted" || bad "failed: OpenSSL imtcp fingerprint ($(count "$W/got-ofpt.log") of 2)"
 # rsyslog 8.2512's OpenSSL imtcp driver (ossl) checks the chain but not reliably permittedPeer: in x509/fingerprint mode
-# it accepts unpinned client certificates, every time over TLS 1.2 and in some runs over TLS 1.3 (openssl s_client below). Keyway
-# cannot make a collector check its own pin, so the CLI names the GnuTLS driver and OPERATIONS.md says why. Recorded, not
+# it accepted Keyway's unpinned certificate in every run, and an unpinned test certificate in some runs (TLS 1.2 or 1.3,
+# by timing; openssl s_client below). Keyway cannot make a collector check its own pin, so the CLI names the GnuTLS
+# driver and OPERATIONS.md says why. Recorded, not
 # hidden: if a later rsyslog refuses here, this step says so, and OPERATIONS.md should change.
 siemc "tls://127.0.0.1:$P_OFPTBAD"; tokens 1056 1
 if wait_count 1 15 "$W/got-ofptbad.log"; then

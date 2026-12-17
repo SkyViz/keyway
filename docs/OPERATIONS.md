@@ -118,9 +118,9 @@ and `keyway-server status` shows how close each limit is, under `margins`.
   ```
   Use the GnuTLS driver (`gtls`, as above). **rsyslog's OpenSSL driver for imtcp (`ossl`) checks the certificate
   chain but does not reliably check `permittedPeer`:** in CI (rsyslog 8.2512) it accepted client certificates that were
-  not pinned, every time over TLS 1.2 and in some runs over TLS 1.3, and logged nothing. With `ossl`, any certificate
-  its CA file trusts may be able to send. `x509/name` with `permittedPeer=["keyway-siem-..."]` (the certificate's
-  name) also works on `gtls`. Both are tested in CI, with refusals.
+  not pinned (Keyway's in every run; a test certificate over TLS 1.2 or 1.3 in some runs and not others), and logged
+  nothing. With `ossl`, any certificate its CA file trusts may be able to send. `x509/name` with
+  `permittedPeer=["keyway-siem-..."]` (the certificate's name) also works on `gtls`. Both are tested in CI, with refusals.
 - **What `tcp://` and `tls://` can still lose.** Syslog over TCP has no acknowledgement. Keyway keeps one read open on
   the connection (collectors send nothing), so it sees a collector that refused the client certificate or closed the
   connection before it writes, and the entries wait in the audit log. Under TLS 1.3 a collector refuses the certificate
