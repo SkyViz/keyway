@@ -333,6 +333,8 @@ trap 'kill $RPID4 $RPID5 2>/dev/null; cleanup' EXIT
 BIGTAGS=$(for i in $(seq -w 1 32); do printf 'tag:t%s-%s,' "$i" "$(printf 'x%.0s' $(seq 59))"; done); BIGTAGS=${BIGTAGS%,}
 big() { $KS token create --kind agent --tags "$BIGTAGS" --data "$W/srv" > /dev/null 2>&1; }
 LONGTAG="t32-$(printf 'x%.0s' $(seq 59))"
+# A line feed inside a field: the JSON body escapes it, so it can never split a record (count.py rejects any non-JSON line).
+lf() { $KS token create --kind agent --site "$(printf 'lf\nsplit')" --data "$W/srv" > /dev/null 2>&1; }
 refused_log() # LOG WHAT MARK: Keyway counts a failure, and the collector logged why after MARK (imtcp's lines do not name the port)
 {
   local f0=$(failures)
@@ -345,19 +347,20 @@ siem "udp://127.0.0.1:$P_UDP" && tokens 1000 5 && big && wait_count 6 30 "$W/got
   && [ "$(grep -c '"truncated":true' "$W/got-udp.log")" = 1 ] && ! grep -q "$LONGTAG" "$W/got-udp.log" \
   && ok "udp:// to imudp: 6 entries, each one valid RFC 5424 record; the 2 KB+ one arrived trimmed (details dropped, \"truncated\")" \
   || bad "failed: udp delivery ($(count "$W/got-udp.log") of 6)"
-siem "tcp://127.0.0.1:$P_TCP" && tokens 1010 5 && big && wait_count 6 30 "$W/got-tcp.log" \
+siem "tcp://127.0.0.1:$P_TCP" && tokens 1010 5 && big && lf && wait_count 7 30 "$W/got-tcp.log" \
   && grep -q "$LONGTAG" "$W/got-tcp.log" && ! grep -q '"truncated"' "$W/got-tcp.log" \
-  && ok "tcp:// to imtcp: 6 entries, each one record (octet counting), the 2 KB+ one whole" || bad "failed: tcp delivery ($(count "$W/got-tcp.log") of 6)"
+  && [ "$(grep -cF '"site":"lf\nsplit"' "$W/got-tcp.log")" = 1 ] && ! grep -q "^split" "$W/got-tcp.log" \
+  && ok "tcp:// to imtcp: 7 entries, each one record (octet counting), the 2 KB+ one whole, a line feed in a field escaped, not a split" || bad "failed: tcp delivery ($(count "$W/got-tcp.log") of 7)"
 # TCP and TLS syslog have no application-level ack (STATUS F56): a collector that dies can take the batch in flight.
 F3=$(failures)
 kill "$RPID4" 2>/dev/null; wait "$RPID4" 2>/dev/null; for i in $(seq 50); do listening $P_TCP || break; sleep 0.2; done
 tokens 1020 1; sleep 2; tokens 1021 1
 for i in $(seq 100); do [ "$(failures)" -gt "$F3" ] 2>/dev/null && break; sleep 0.2; done
 RPID4=$(start_rs "$W/rs4.conf" "$W/rsyslog4.log" "$W/rs4/pid" $P_GXNBAD) || die "rs4 did not restart"
-wait_count 8 30 "$W/got-tcp.log"; GOT=$(count "$W/got-tcp.log"); LOST=$((8 - GOT))
+wait_count 9 30 "$W/got-tcp.log"; GOT=$(count "$W/got-tcp.log"); LOST=$((9 - GOT))
 [ "$(failures)" -gt "$F3" ] 2>/dev/null && [ "$LOST" -ge 0 ] && [ "$LOST" -le 1 ] \
   && ok "imtcp restart: $LOST of the 2 entries written meanwhile lost (at most the batch in flight, as documented), the rest resent" \
-  || bad "failed: tcp after restart ($GOT of 8, failures $F3 -> $(failures))"
+  || bad "failed: tcp after restart ($GOT of 9, failures $F3 -> $(failures))"
 
 siem "tls://127.0.0.1:$P_GTLS" && tokens 1030 3 && wait_count 3 30 "$W/got-gtls.log" \
   && ok "tls:// to imtcp on GnuTLS (collector certificate from the trusted CA): 3 entries" || bad "failed: tls delivery ($(count "$W/got-gtls.log") of 3)"
