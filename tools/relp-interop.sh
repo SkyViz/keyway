@@ -402,25 +402,31 @@ refused_log "$W/rsyslog5.log" "fingerprint|permitted|not allowed|certificate" "$
   || { bad "failed: OpenSSL imtcp with another pin was not refused (failures now $(failures); got-ofptbad.log $(count "$W/got-ofptbad.log"))"; echo "-- rsyslog5.log after the mark --"; tail -n +"$((M + 1))" "$W/rsyslog5.log" | head -20; echo "-- server.log siem lines --"; grep "siem" "$W/server.log" | tail -8; }
 siemc "tls://127.0.0.1:$P_OFPT" && wait_count 3 30 "$W/got-ofpt.log" && ok "back to the pinned OpenSSL collector: the held entry arrived" || bad "failed: OpenSSL held entry ($(count "$W/got-ofpt.log") of 3)"
 # Diagnosis (no pass/fail yet): does rsyslog's OpenSSL imtcp enforce permittedPeer when its fingerprint input is the only
-# input of a rsyslogd, and does the TLS version matter? A test certificate that is not pinned, through openssl s_client.
+# input of a rsyslogd, and does the TLS version matter? Two client certificates from the test CA, one pinned, one not.
 P_OISO=$((R+22))
+( cd "$W/pki" && for n in cpin cnopin; do
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$n.key" -out "$n.csr" -subj "/CN=$n" 2>/dev/null &&
+    printf "extendedKeyUsage=clientAuth\nbasicConstraints=CA:FALSE\n" > "$n.ext" &&
+    openssl x509 -req -in "$n.csr" -CA test-ca.pem -CAkey test-ca.key -CAcreateserial -out "$n.pem" -days 2 -extfile "$n.ext" 2>/dev/null
+  done )
+CPIN="permittedPeer=[\"SHA1:$(openssl x509 -in "$W/pki/cpin.pem" -noout -fingerprint -sha1 | cut -d= -f2)\"]"
 { printf 'global(workDirectory="%s/rs6")\nmodule(load="imtcp")\n' "$W"
   echo 'template(name="kw" type="string" string="%syslogfacility% %syslogseverity% %app-name% %msgid% %msg%\n")'
   printf 'ruleset(name="oiso") { action(type="omfile" file="%s/got-oiso.log" template="kw") }\n' "$W"
-  tin ossl $P_OISO oiso x509/fingerprint "$W/pki/kw-ca.pem" good "$OPEER"; } > "$W/rs6.conf"
-mkdir -p "$W/rs6"
+  tin ossl $P_OISO oiso x509/fingerprint "$W/pki/kw-ca.pem" good "$CPIN"; } > "$W/rs6.conf"
+mkdir -p "$W/rs6"; : > "$W/got-oiso.log"
 if RPID6=$(start_rs "$W/rs6.conf" "$W/rsyslog6.log" "$W/rs6/pid" $P_OISO); then
-  for v in tls1_2 tls1_3; do
-    before=$(wc -l < "$W/got-oiso.log" 2>/dev/null || echo 0)
-    { printf '<13>1 - - probe - - - %s\n' "$v"; sleep 1; } | timeout 10 openssl s_client -quiet -$v -connect 127.0.0.1:$P_OISO \
-        -cert "$W/pki/good.pem" -key "$W/pki/good.key" -CAfile "$W/pki/test-ca.pem" > "$W/oiso-$v.txt" 2>&1
-    after=$(wc -l < "$W/got-oiso.log" 2>/dev/null || echo 0)
-    echo "  info OpenSSL imtcp alone, unpinned client certificate over $v: $((after - before)) line(s) accepted"
-  done
+  for c in cpin cnopin; do for v in tls1_2 tls1_3; do
+    before=$(wc -l < "$W/got-oiso.log")
+    { printf '<13>1 - - probe - - - %s %s\n' "$c" "$v"; sleep 1; } | timeout 10 openssl s_client -quiet -$v -connect 127.0.0.1:$P_OISO \
+        -cert "$W/pki/$c.pem" -key "$W/pki/$c.key" -CAfile "$W/pki/test-ca.pem" > "$W/oiso-$c-$v.txt" 2>&1
+    sleep 0.5; after=$(wc -l < "$W/got-oiso.log")
+    echo "  info OpenSSL imtcp alone, $c over $v: $((after - before)) line(s) accepted"
+  done; done
   siemc "tls://127.0.0.1:$P_OISO"; tokens 1060 1; sleep 5
-  echo "  info OpenSSL imtcp alone, Keyway with an unpinned certificate: $(count "$W/got-oiso.log" 2>/dev/null) Keyway entries accepted"
-  echo "-- rsyslog6.log --"; head -20 "$W/rsyslog6.log"
-  echo "-- the config --"; cat "$W/rs6.conf"
+  echo "  info OpenSSL imtcp alone, Keyway's (unpinned) certificate: $(grep -c token.create "$W/got-oiso.log") Keyway entries accepted"
+  echo "-- rsyslog6.log --"; head -30 "$W/rsyslog6.log" | cut -c1-250
+  echo "-- s_client cnopin tls1_3 --"; head -8 "$W/oiso-cnopin-tls1_3.txt"
   kill "$RPID6" 2>/dev/null
 else echo "  info the isolated OpenSSL rsyslogd did not start"; cat "$W/rsyslog6.log"; fi
 siemc "tls://127.0.0.1:$P_OFPT"; wait_count 4 30 "$W/got-ofpt.log"
