@@ -376,7 +376,7 @@ siem "tls://127.0.0.1:$P_GTLS" && wait_count 5 60 "$W/got-gtls.log" \
 siemc "tls://127.0.0.1:$P_GFP"
 OUT=$($KS siem client-cert --data "$W/srv" 2>&1)
 echo "$OUT" | grep -q '^rsyslog imtcp input: streamDriver.mode="1" streamDriver.authMode="x509/fingerprint" permittedPeer=\["SHA1:' \
-  && ! echo "$OUT" | grep -q imrelp && [ "$(echo "$OUT" | grep '^rsyslog imtcp' | grep -o 'permittedPeer=\[.*\]')" = "$TPEER" ] \
+  && ! echo "$OUT" | grep -q '^rsyslog imrelp' && [ "$(echo "$OUT" | grep '^rsyslog imtcp' | grep -o 'permittedPeer=\[.*\]')" = "$TPEER" ] \
   && ok "for tls:// the CLI prints the imtcp line (not imrelp's), with the pin configured here" || bad "failed: CLI line for tls:// ($OUT)"
 tokens 1040 2 && wait_count 2 30 "$W/got-gfp.log" \
   && ok "tls:// with the generated certificate to imtcp+GnuTLS x509/fingerprint: accepted, 2 entries" || bad "failed: imtcp fingerprint delivery ($(count "$W/got-gfp.log") of 2)"

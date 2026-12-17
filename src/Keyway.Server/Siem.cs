@@ -51,6 +51,12 @@ namespace Keyway.Server
         /// the host name and revocation. Not reachable from policy or configuration.
         public RemoteCertificateValidationCallback CollectorCheck;
         Stream stream; TcpClient tcp; UdpClient udp; string connectedTo;
+        /// tcp:// and tls:// collectors never send data, so one read stays open on the connection; when it completes, the
+        /// collector closed it or refused us. Under TLS 1.3 that read is the only way to see a refused client certificate:
+        /// the collector checks it after our side of the handshake is done, and the writes after that would be lost.
+        System.Threading.Tasks.Task<int> watch; readonly byte[] watchBuf = new byte[512];
+        /// How long a new TLS 1.3 connection waits for such a refusal before the first write: four connect times, within these.
+        public static int SettleMinMs = 300, SettleMaxMs = 3000;
 
         public SiemForwarder(string auditPath, string tenant, string cursorPath, Func<PolicySiem> settings, Action<string> alert)
         {
@@ -211,13 +217,25 @@ namespace Keyway.Server
                 }
                 return;
             }
+            if (stream != null && watch != null && watch.IsCompleted && !(watch.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && watch.Result > 0))
+            {
+                string keep = connectedTo; Close(); connectedTo = keep;   // the collector ended the connection between batches: a new one, quietly
+                Log.Debug("siem: the collector closed an idle connection; reconnecting");
+            }
             if (stream == null)
             {
                 tcp = new TcpClient(); tcp.NoDelay = true; tcp.SendTimeout = 15000; tcp.ReceiveTimeout = 15000;   // a stalled collector can't hang the export
+                System.Diagnostics.Stopwatch rtt = System.Diagnostics.Stopwatch.StartNew();
                 if (!tcp.ConnectAsync(u.Host, u.Port).Wait(10000)) throw new IOException("timed out connecting to " + u.Host);
+                long connectMs = rtt.ElapsedMilliseconds;
                 stream = tcp.GetStream();
-                if (u.Scheme == "tls") stream = OpenTls(stream, u.Host, mine, CollectorCheck);
+                SslStream ssl = u.Scheme == "tls" ? OpenTls(stream, u.Host, mine, CollectorCheck) : null;
+                if (ssl != null) stream = ssl;
+                Watch();
+                if (ssl != null && ssl.SslProtocol == SslProtocols.Tls13)
+                    System.Threading.Tasks.Task.WhenAny(watch, System.Threading.Tasks.Task.Delay((int)Math.Min(SettleMaxMs, Math.Max(SettleMinMs, 4 * connectMs)))).Wait();
             }
+            Check();
             StringBuilder sb = new StringBuilder();
             foreach (JsonObject e in batch) { string m = Syslog(e); sb.Append(Encoding.UTF8.GetByteCount(m)).Append(' ').Append(m); }   // RFC 6587 octet counting
             byte[] all = Encoding.UTF8.GetBytes(sb.ToString());
@@ -436,12 +454,29 @@ namespace Keyway.Server
             if ((int)r.StatusCode >= 300) throw new IOException("SIEM endpoint answered " + (int)r.StatusCode);
         }
 
+        void Watch()
+        {
+            watch = stream.ReadAsync(watchBuf, 0, watchBuf.Length);
+            watch.ContinueWith(delegate (System.Threading.Tasks.Task<int> t) { Exception x = t.Exception; }, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+        }
+
+        /// Before the first write on a new connection: did the collector close it or refuse us? Then nothing is written,
+        /// the batch stays in the audit log, and it counts as a failure. (A close between batches just reconnects.)
+        void Check()
+        {
+            if (watch == null || !watch.IsCompleted) return;
+            if (watch.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && watch.Result > 0) { Watch(); return; }   // stray bytes: ignored
+            string why = watch.IsFaulted ? watch.Exception.GetBaseException().Message : "the collector closed the connection";
+            Close();
+            throw new IOException(why + " (nothing written on that connection)");
+        }
+
         void Close()
         {
             try { if (stream != null) stream.Dispose(); } catch (Exception) { }
             try { if (tcp != null) tcp.Dispose(); } catch (Exception) { }
             try { if (udp != null) udp.Dispose(); } catch (Exception) { }
-            stream = null; tcp = null; udp = null; connectedTo = null;
+            stream = null; tcp = null; udp = null; connectedTo = null; watch = null;
         }
 
         /// The export thread owns the RELP stream: wait for it to stop before closing, so "close" never shares the stream

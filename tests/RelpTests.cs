@@ -309,6 +309,110 @@ namespace Keyway.Tests
             mine.Dispose(); next.Dispose();
         }
 
+        /// A syslog collector over TCP that serves one connection at a time and records each octet-counted record's seq.
+        /// Refuse: a TLS collector that refuses every client certificate. CloseAfterFirst: close each connection after its first read.
+        sealed class FakeSyslog : IDisposable
+        {
+            public readonly int Port; readonly TcpListener l; volatile bool stop;
+            public readonly List<int> Got = new List<int>(); public int Conns, Refused;
+            public X509Certificate2 Tls; public volatile bool Refuse, CloseAfterFirst;
+            public FakeSyslog()
+            {
+                l = new TcpListener(IPAddress.Loopback, 0); l.Start(); Port = ((IPEndPoint)l.LocalEndpoint).Port;
+                Thread t = new Thread(delegate ()
+                {
+                    while (!stop)
+                    {
+                        TcpClient c; try { c = l.AcceptTcpClient(); } catch (Exception) { return; }
+                        try { Serve(c); } catch (Exception) { } finally { c.Close(); }
+                    }
+                });
+                t.IsBackground = true; t.Start();
+            }
+            void Serve(TcpClient c)
+            {
+                lock (this) Conns++;
+                Stream s = c.GetStream();
+                if (Tls != null)
+                {
+                    bool refuse = Refuse;
+                    SslStream ssl = new SslStream(s, false, delegate { return !refuse; });
+                    try { ssl.AuthenticateAsServer(Tls, true, SslProtocols.Tls12 | SslProtocols.Tls13, false); }
+                    catch (Exception) { lock (this) Refused++; throw; }
+                    s = ssl;
+                }
+                byte[] b = new byte[65536]; StringBuilder all = new StringBuilder();
+                while (true)
+                {
+                    int n = s.Read(b, 0, b.Length); if (n <= 0) return;
+                    all.Append(Encoding.UTF8.GetString(b, 0, n));
+                    while (true)   // RFC 6587 octet counting: "LEN SP MSG"
+                    {
+                        string t = all.ToString(); int sp = t.IndexOf(' '); if (sp < 0) break;
+                        int len = int.Parse(t.Substring(0, sp)); if (Encoding.UTF8.GetByteCount(t.Substring(sp + 1)) < len) break;
+                        byte[] rest = Encoding.UTF8.GetBytes(t.Substring(sp + 1));
+                        string msg = Encoding.UTF8.GetString(rest, 0, len);
+                        lock (this) Got.Add((int)JsonNode.Parse(msg.Substring(msg.IndexOf('{')))["seq"]);
+                        all.Clear().Append(Encoding.UTF8.GetString(rest, len, rest.Length - len));
+                    }
+                    if (CloseAfterFirst) return;
+                }
+            }
+            public void Dispose() { stop = true; l.Stop(); }
+        }
+
+        [Test]
+        public static void SyslogNeverWritesToACollectorThatRefusedOrClosed()
+        {
+            // Vote 16 C, found by the rsyslog interop: tcp:// and tls:// have no acknowledgement, so a write into a connection
+            // the collector has already refused (TLS 1.3 checks our certificate after our side of the handshake) or closed
+            // was counted as sent and lost. The forwarder must see the refusal or close first and keep the entries.
+            string dir = TestDir.New("syslog-refused");
+            SiemClientCert st = new SiemClientCert(Path.Combine(dir, "org"), "default");
+            st.Ensure();
+            using (X509Certificate2 mine = st.LoadForTls())
+            using (X509Certificate2 server = CollectorCert())
+            using (FakeSyslog f = new FakeSyslog())
+            {
+                f.Tls = server; f.Refuse = true;
+                string audit = Audit(dir); File.WriteAllText(audit, "");
+                PolicySiem s = new PolicySiem(); s.Syslog = "tls://127.0.0.1:" + f.Port; s.ClientCert = "generated";
+                using (SiemForwarder fw = new SiemForwarder(audit, "default", Path.Combine(dir, "siem.cursor"), delegate { return s; }, delegate (string m) { }))
+                {
+                    fw.CollectorCheck = delegate { return true; };
+                    fw.ClientCert = delegate { return mine; };
+                    Append(audit, 1, 3, 0); fw.Wake();
+                    WaitFor(delegate { lock (f) return f.Refused >= 2; }, "two refused sessions", 20);
+                    Assert.Equal(0L, fw.Offset, "nothing counted as sent to a collector that refused our certificate");
+                    Assert.True(Interlocked.Read(ref fw.Failures) >= 1, "and the refusal is a failure");
+                    f.Refuse = false;
+                    WaitFor(delegate { return fw.Offset == new FileInfo(audit).Length; }, "delivery once the collector accepts", 20);
+                    lock (f) Assert.Equal("1,2,3", string.Join(",", f.Got), "all three arrived, once");
+                }
+            }
+
+            // tcp:// to a collector that closes each connection after reading the first batch: the next batch goes on a new connection.
+            using (FakeSyslog f = new FakeSyslog())
+            {
+                f.CloseAfterFirst = true;
+                string audit = Path.Combine(dir, "audit2.jsonl"); File.WriteAllText(audit, "");
+                PolicySiem s = new PolicySiem(); s.Syslog = "tcp://127.0.0.1:" + f.Port;
+                using (SiemForwarder fw = new SiemForwarder(audit, "default", Path.Combine(dir, "siem2.cursor"), delegate { return s; }, delegate (string m) { }))
+                {
+                    for (int round = 0; round < 3; round++)
+                    {
+                        Append(audit, round * 2 + 1, round * 2 + 2, 0); fw.Wake();
+                        int want = round * 2 + 2;
+                        WaitFor(delegate { lock (f) return f.Got.Count >= want; }, "round " + round, 20);
+                        Thread.Sleep(300);   // the collector's close reaches us before the next batch
+                    }
+                    lock (f) Assert.Equal("1,2,3,4,5,6", string.Join(",", f.Got), "nothing written into a closed connection");
+                    lock (f) Assert.True(f.Conns >= 3, "a new connection per batch: " + f.Conns);
+                    Assert.Equal(0L, Interlocked.Read(ref fw.Failures), "a collector closing an idle connection is not a failure");
+                }
+            }
+        }
+
         sealed class SlowStop : IDisposable
         {
             readonly int ms; readonly bool fail; public volatile bool Done;
