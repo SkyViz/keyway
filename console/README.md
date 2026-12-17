@@ -20,7 +20,7 @@ The web admin console is in [`../web/`](../web/). The server serves it from `src
 - **Types:** `// @ts-check` and JSDoc are checked: the CI ubuntu job runs TypeScript 6.0.3 (`tsc -p console/tsconfig.json`,
   no emit) over `web/js`. Keep new code typed the same way; `any` is allowed where a server payload has no type yet.
   Run it locally with `npx --yes --package=typescript@6.0.3 -- tsc -p console/tsconfig.json`. Dependabot does not see
-  this pin: bump it by hand. `strict` is off for now; turning on `strictNullChecks` is the next step.
+  this pin: bump it by hand. `strictNullChecks` is on; the rest of `strict` (mostly `noImplicitAny`) is the next step.
 
 ## Rules (tested by `ConsoleWebTests` and `tools/e2e.sh`)
 

@@ -152,7 +152,8 @@ namespace Keyway.Tests
                 Assert.Equal(1, f.Opens, "one session (windowed, 32 in flight)");
                 lock (f) Assert.True(f.Raw[0].StartsWith("<109>1 "), "bare RFC 5424 (no octet-count prefix): " + f.Raw[0].Substring(0, 12));
                 lock (f) Assert.True(Encoding.UTF8.GetByteCount(f.Raw[75]) <= 8192, "an oversized entry is cut to 8 KB, not refused forever");
-                Assert.Equal(0L, fw.BehindSince, "caught up");
+                // The loop moves Offset a moment before it clears BehindSince: wait for it (failed once on a slow Windows runner).
+                WaitFor(delegate { return fw.BehindSince == 0; }, "caught up", 10);
             }
         }
 
@@ -204,14 +205,15 @@ namespace Keyway.Tests
         [Test]
         public static void GeneratedCertificateHasTheRightShape()
         {
-            // Vote 13: ECDSA P-256, CN=keyway-siem-ORG, clientAuth, digitalSignature, not a CA, valid from an hour ago for
-            // two years; the key never in the clear on Windows; rotate stages, activate swaps.
+            // Vote 13: ECDSA P-256, clientAuth, digitalSignature, not a CA, valid from an hour ago for
+            // two years; the key never in the clear on Windows; rotate stages, activate swaps. Vote 15: a random name per
+            // certificate, CN=keyway-siem-<8 hex>, never the org id.
             string dir = TestDir.New("siem-cert");
             SiemClientCert st = new SiemClientCert(dir, "acme");
             Assert.True(st.Ensure() && !st.Ensure(), "made once");
             using (X509Certificate2 c = st.Read(false))
             {
-                Assert.Equal("CN=keyway-siem-acme", c.Subject, "subject");
+                Assert.True(System.Text.RegularExpressions.Regex.IsMatch(c.Subject, "^CN=keyway-siem-[0-9a-f]{8}$") && !c.Subject.Contains("acme"), "a random name, not the org: " + c.Subject);
                 Assert.True(c.GetECDsaPublicKey().KeySize == 256, "P-256");
                 X509EnhancedKeyUsageExtension eku = c.Extensions.OfType<X509EnhancedKeyUsageExtension>().Single();
                 Assert.True(eku.EnhancedKeyUsages.Cast<Oid>().Single().Value == "1.3.6.1.5.5.7.3.2", "clientAuth only");

@@ -81,7 +81,7 @@ and `keyway-server status` shows how close each limit is, under `margins`.
   (`RevocationStatusUnknown`). A certificate from a private CA therefore needs a CRL distribution point (or OCSP) that
   the server can reach. This applies to `tls://` too.
 - **Client certificate (vote 13).** With `"clientCert": "generated"` (tls:// or relps:// only), the organization shows
-  its own certificate: ECDSA P-256, `CN=keyway-siem-ORG`, valid 2 years, made at `policy set` or by
+  its own certificate: ECDSA P-256, `CN=keyway-siem-<8 random hex>` (a new name for each certificate, vote 15), valid 2 years, made at `policy set` or by
   `keyway-server siem client-cert [--tenant ID]`, which prints the line to pin. Its key is in the organization's folder
   (`siem-client.key`: DPAPI on Windows, 0600 elsewhere) and is never printed. On rsyslog, use imrelp's default
   GnuTLS backend:
@@ -96,6 +96,13 @@ and `keyway-server status` shows how close each limit is, under `margins`.
   the PEM; after `rotate` it prints both) to the `tls.cacert` file as well. Both setups are tested in CI.
   librelp compares SHA-1 fingerprints only, so that is the form to pin (the CLI shows SHA-256 too). The collector then
   refuses any other sender, so you no longer depend on the firewall alone; `audit verify` (F55) stays the record of truth.
+- **Which organization is `keyway-siem-1a2b3c4d`?** The name says nothing about the organization, because TLS 1.2 sends
+  the client certificate unencrypted. To map a name (or the SHA-1 in an rsyslog error line) back: `siem client-cert
+  --tenant ID` or `status` (`margins.siem.clientCert.subject`) for the current certificates, or search the signed audit
+  log, whose `siem.clientcert.create`, `.rotate`, `.activate`, `.expiring` and `.unreadable` entries record each
+  certificate's name and SHA-1. Over TLS 1.2 an observer can still link the sessions that use the same certificate,
+  by its fingerprint: the name is hidden, the link is not. Prefer TLS 1.3 on the collector where it is available. A
+  certificate made before vote 15 keeps its `keyway-siem-ORG` name until the next `rotate` and `activate`.
 - **Rotation is staged.** `siem client-cert rotate` makes a second certificate and prints both fingerprints; put both in
   `tls.permittedPeer` and reload rsyslog, then `siem client-cert activate`. The export closes its session and reconnects
   with the new one, with no gap. Then remove the old fingerprint from `tls.permittedPeer` and reload rsyslog again, so the

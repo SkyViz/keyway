@@ -462,3 +462,23 @@ real-rsyslog fingerprint checks. Acted on:
   tested against a real rsyslog. The CLI labels SHA-256 as not for imrelp.
 - **P4:** a test that the server never sets the test-only `CollectorCheck`, and that the key file is 0600 on Unix.
 - Waived: configurable alert days (fixed at 30, 7 and 1 days, with fixed 2-year validity, documented), and an opaque CN.
+
+## Vote 15: the SIEM client certificate's name (2026-12-16)
+
+Option B, 5/5: `CN=keyway-siem-<8 random hex>`, new for each certificate. Over TLS 1.2 the client certificate travels
+unencrypted, so `CN=keyway-siem-<org>` showed the organization name to anyone on the path. Rejected: A (keep the org
+name) and C (one fixed name, which makes rsyslog's error lines useless for telling certificates apart).
+All five found that the ballot was wrong: the audit entries carried only SHA-256, not the name. Conditions, all applied:
+- **P1, P2, P3, P4:** the 8 hex characters come from the CSPRNG (`Bin.Random(4)`), never from the org id (a hash of a
+  short org name could be reversed by guessing). Lowercase hex only, so nothing can be injected into the X.500 name.
+- **All five:** the `siem.clientcert.create`, `.rotate` (with `nextSubject`, `nextSha1`), `.activate` (with
+  `previousSubject`, `previousSha1`), `.expiring` and `.unreadable` entries record the name and the SHA-1 (the form
+  librelp pins and rsyslog prints), so the signed audit log alone maps a name back to its organization.
+- **P3, P5:** `status` (`margins.siem.clientCert`) shows the active and staged names; OPERATIONS.md explains how to map a
+  name from an rsyslog line back to its organization.
+- **P5:** the expiry alert names the certificate and its SHA-1.
+- **P1, P2, P4:** the tests check `^CN=keyway-siem-[0-9a-f]{8}$`, that the org id is not in it, that rotate gives a new
+  name, that the audit entry and `status` carry it, and that the alert names it.
+- **P4 (NICE, done):** OPERATIONS.md says that over TLS 1.2 the fingerprint still links sessions of one certificate,
+  and recommends TLS 1.3 on the collector.
+Certificates made before this keep their old name until the next `rotate`.

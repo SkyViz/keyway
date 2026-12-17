@@ -162,6 +162,8 @@ deadlines (R2), per-route API key scopes (R3), RELP (R4) and `allowedEmails` (R5
   certificate for `tls://` and `relps://`, pinned on rsyslog imrelp by SHA-1 fingerprint (`keyway-server siem client-cert`),
   with staged rotation and expiry alerts. This lifts the first limit above: the default GnuTLS imrelp works too.
   Option A (an operator's own PKCS#12, for CA-based `authmode`) waits until someone asks.
+  Vote 15: the name is `CN=keyway-siem-<8 random hex>`, new for each certificate, so TLS 1.2 does not show the
+  organization; the audit entries, `status` and the expiry alert record the name and SHA-1 to map it back.
 - **SIEM token variable (vote 12, fixed 2026-12-16):** `siem.tokenEnv` could name any server environment variable, so in
   multi-tenant mode one organization's admin could have another's token (or a cloud key) sent to a collector they
   chose. It must now be exactly `KEYWAY_SIEM_<ORG>_TOKEN` (an exact name: a prefix let `acme` read `acme-eu`'s, vote 14), checked at `policy set` and again before each send.
