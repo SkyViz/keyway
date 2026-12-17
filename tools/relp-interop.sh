@@ -398,7 +398,8 @@ siemc "tls://127.0.0.1:$P_OFPT" && tokens 1052 2 && wait_count 2 30 "$W/got-ofpt
   && ok "imtcp+OpenSSL x509/fingerprint (Keyway's certificate also in its CA file): accepted" || bad "failed: OpenSSL imtcp fingerprint ($(count "$W/got-ofpt.log") of 2)"
 M=$(mark "$W/rsyslog5.log"); siemc "tls://127.0.0.1:$P_OFPTBAD"
 refused_log "$W/rsyslog5.log" "fingerprint|permitted|not allowed|certificate" "$M" && [ ! -s "$W/got-ofptbad.log" ] \
-  && ok "imtcp+OpenSSL with another pin: refused (logged), nothing delivered" || bad "failed: OpenSSL imtcp with another pin was not refused"
+  && ok "imtcp+OpenSSL with another pin: refused (logged), nothing delivered" \
+  || { bad "failed: OpenSSL imtcp with another pin was not refused (failures now $(failures); got-ofptbad.log $(count "$W/got-ofptbad.log"))"; echo "-- rsyslog5.log after the mark --"; tail -n +"$((M + 1))" "$W/rsyslog5.log" | head -20; echo "-- server.log siem lines --"; grep "siem" "$W/server.log" | tail -8; }
 siemc "tls://127.0.0.1:$P_OFPT" && wait_count 3 30 "$W/got-ofpt.log" && ok "back to the pinned OpenSSL collector: the held entry arrived" || bad "failed: OpenSSL held entry ($(count "$W/got-ofpt.log") of 3)"
 
 # Staged rotation on tls://, as for relps://: both pins on the GnuTLS fingerprint input, old then new certificate accepted.

@@ -314,8 +314,9 @@ namespace Keyway.Tests
         sealed class FakeSyslog : IDisposable
         {
             public readonly int Port; readonly TcpListener l; volatile bool stop;
-            public readonly List<int> Got = new List<int>(); public int Conns, Refused;
-            public X509Certificate2 Tls; public volatile bool Refuse, CloseAfterFirst;
+            public readonly List<int> Got = new List<int>(); public int Conns, Refused, Closes;
+            public X509Certificate2 Tls;                     // TLS 1.3 only: the case where a refusal comes after the client's handshake
+            public volatile bool Refuse, CloseAfterFirst, Chatter;   // Chatter: send a line the client must ignore
             public FakeSyslog()
             {
                 l = new TcpListener(IPAddress.Loopback, 0); l.Start(); Port = ((IPEndPoint)l.LocalEndpoint).Port;
@@ -324,7 +325,7 @@ namespace Keyway.Tests
                     while (!stop)
                     {
                         TcpClient c; try { c = l.AcceptTcpClient(); } catch (Exception) { return; }
-                        try { Serve(c); } catch (Exception) { } finally { c.Close(); }
+                        try { Serve(c); } catch (Exception) { } finally { c.Close(); lock (this) Closes++; }
                     }
                 });
                 t.IsBackground = true; t.Start();
@@ -337,10 +338,11 @@ namespace Keyway.Tests
                 {
                     bool refuse = Refuse;
                     SslStream ssl = new SslStream(s, false, delegate { return !refuse; });
-                    try { ssl.AuthenticateAsServer(Tls, true, SslProtocols.Tls12 | SslProtocols.Tls13, false); }
+                    try { ssl.AuthenticateAsServer(Tls, true, SslProtocols.Tls13, false); }
                     catch (Exception) { lock (this) Refused++; throw; }
                     s = ssl;
                 }
+                if (Chatter) { byte[] hi = Encoding.ASCII.GetBytes("hello from the collector\n"); s.Write(hi, 0, hi.Length); s.Flush(); }
                 byte[] b = new byte[65536]; StringBuilder all = new StringBuilder();
                 while (true)
                 {
@@ -364,9 +366,9 @@ namespace Keyway.Tests
         [Test]
         public static void SyslogNeverWritesToACollectorThatRefusedOrClosed()
         {
-            // Vote 16 C, found by the rsyslog interop: tcp:// and tls:// have no acknowledgement, so a write into a connection
-            // the collector has already refused (TLS 1.3 checks our certificate after our side of the handshake) or closed
-            // was counted as sent and lost. The forwarder must see the refusal or close first and keep the entries.
+            // Vote 16 C, found by the rsyslog interop (vote 17): tcp:// and tls:// have no acknowledgement, so a write into a
+            // connection the collector had already refused (TLS 1.3 checks our certificate after our side of the handshake)
+            // or closed was counted as sent and lost. The forwarder must see the refusal or close first and keep the entries.
             string dir = TestDir.New("syslog-refused");
             SiemClientCert st = new SiemClientCert(Path.Combine(dir, "org"), "default");
             st.Ensure();
@@ -374,7 +376,7 @@ namespace Keyway.Tests
             using (X509Certificate2 server = CollectorCert())
             using (FakeSyslog f = new FakeSyslog())
             {
-                f.Tls = server; f.Refuse = true;
+                f.Tls = server; f.Refuse = true;   // TLS 1.3 only: with 1.2 the refusal fails the handshake, and the old code passed too
                 string audit = Audit(dir); File.WriteAllText(audit, "");
                 PolicySiem s = new PolicySiem(); s.Syslog = "tls://127.0.0.1:" + f.Port; s.ClientCert = "generated";
                 using (SiemForwarder fw = new SiemForwarder(audit, "default", Path.Combine(dir, "siem.cursor"), delegate { return s; }, delegate (string m) { }))
@@ -391,7 +393,8 @@ namespace Keyway.Tests
                 }
             }
 
-            // tcp:// to a collector that closes each connection after reading the first batch: the next batch goes on a new connection.
+            // tcp:// to a collector that closes each connection after reading the first batch: the next batch goes on a new
+            // connection, quietly (counted in reconnects, not as a failure).
             using (FakeSyslog f = new FakeSyslog())
             {
                 f.CloseAfterFirst = true;
@@ -402,15 +405,43 @@ namespace Keyway.Tests
                     for (int round = 0; round < 3; round++)
                     {
                         Append(audit, round * 2 + 1, round * 2 + 2, 0); fw.Wake();
-                        int want = round * 2 + 2;
-                        WaitFor(delegate { lock (f) return f.Got.Count >= want; }, "round " + round, 20);
-                        Thread.Sleep(300);   // the collector's close reaches us before the next batch
+                        int want = round * 2 + 2, closes = round + 1;
+                        WaitFor(delegate { lock (f) return f.Got.Count >= want && f.Closes >= closes; }, "round " + round, 20);
+                        WaitFor(delegate { return fw.ConnectionEnded; }, "the forwarder saw the close, round " + round, 10);
                     }
                     lock (f) Assert.Equal("1,2,3,4,5,6", string.Join(",", f.Got), "nothing written into a closed connection");
                     lock (f) Assert.True(f.Conns >= 3, "a new connection per batch: " + f.Conns);
                     Assert.Equal(0L, Interlocked.Read(ref fw.Failures), "a collector closing an idle connection is not a failure");
+                    Assert.True(Interlocked.Read(ref fw.Reconnects) >= 2, "but it is counted: " + fw.Reconnects);
                 }
             }
+
+            // A collector that sends stray bytes, and a connection idle longer than the socket timeout: still one connection,
+            // no failure, no reconnect (the pending read is async, so the receive timeout does not apply to it).
+            int oldTimeout = SiemForwarder.SyslogTimeoutMs;
+            SiemForwarder.SyslogTimeoutMs = 500;
+            try
+            {
+                using (FakeSyslog f = new FakeSyslog())
+                {
+                    f.Chatter = true;
+                    string audit = Path.Combine(dir, "audit3.jsonl"); File.WriteAllText(audit, "");
+                    PolicySiem s = new PolicySiem(); s.Syslog = "tcp://127.0.0.1:" + f.Port;
+                    using (SiemForwarder fw = new SiemForwarder(audit, "default", Path.Combine(dir, "siem3.cursor"), delegate { return s; }, delegate (string m) { }))
+                    {
+                        Append(audit, 1, 2, 0); fw.Wake();
+                        WaitFor(delegate { lock (f) return f.Got.Count >= 2; }, "first batch past the stray bytes", 20);
+                        Thread.Sleep(1500);   // three times the receive timeout, idle
+                        Append(audit, 3, 4, 0); fw.Wake();
+                        WaitFor(delegate { lock (f) return f.Got.Count >= 4; }, "second batch after idling", 20);
+                        lock (f) Assert.Equal("1,2,3,4", string.Join(",", f.Got), "all four");
+                        lock (f) Assert.Equal(1, f.Conns, "one connection");
+                        Assert.Equal(0L, Interlocked.Read(ref fw.Failures), "no failure");
+                        Assert.Equal(0L, Interlocked.Read(ref fw.Reconnects), "no reconnect");
+                    }
+                }
+            }
+            finally { SiemForwarder.SyslogTimeoutMs = oldTimeout; }
         }
 
         sealed class SlowStop : IDisposable
