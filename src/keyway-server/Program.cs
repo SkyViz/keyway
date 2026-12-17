@@ -507,7 +507,12 @@ Offline tools
                     string pp = (string)r["permittedPeer"], scheme = (string)r["scheme"];
                     // The line for the input that receives this scheme; both when no tls:// or relps:// target is set yet.
                     if (scheme != "tls") Console.WriteLine("rsyslog imrelp input: tls.authmode=\"fingerprint\" " + pp);
-                    if (scheme != "relps") Console.WriteLine("rsyslog imtcp input: streamDriver.mode=\"1\" streamDriver.authMode=\"x509/fingerprint\" " + pp.Substring(4));
+                    if (scheme != "relps")
+                    {
+                        // gtls on purpose: rsyslog 8.2512's ossl imtcp driver checks the chain but not permittedPeer (relp-interop.sh).
+                        Console.WriteLine("rsyslog imtcp input: streamDriver.name=\"gtls\" streamDriver.mode=\"1\" streamDriver.authMode=\"x509/fingerprint\" " + pp.Substring(4));
+                        Console.WriteLine("  (the GnuTLS driver on purpose: rsyslog's OpenSSL driver for imtcp does not check permittedPeer)");
+                    }
                 }
                 else Cli.Print(r);
             }

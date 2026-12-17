@@ -110,8 +110,24 @@ and `keyway-server status` shows how close each limit is, under `margins`.
   `rotate`, pin the new fingerprint, `activate`. On Windows the key is imported into the service account's key store
   only while it is in use and removed at a clean stop. After a hard kill (the HA fence, a stop timeout) a DPAPI-protected
   copy stays there: list such keys with `certutil -key` (machine scope) or `certutil -user -key`, and remove them with `-delkey`.
-- `tls://` syslog can show the certificate too (rsyslog `imtcp` with `streamDriver.authMode="x509/fingerprint"` and
-  `permittedPeer`), but only imrelp is tested against a real rsyslog; prefer `relps://`.
+- `tls://` syslog can show the certificate too. For `tls://`, `siem client-cert` prints the imtcp line instead:
+  ```
+  input(type="imtcp" port="6514" streamDriver.name="gtls" streamDriver.mode="1" streamDriver.authMode="x509/fingerprint"
+        streamDriver.CAFile="/etc/rsyslog.d/ca.pem" streamDriver.CertFile="/etc/rsyslog.d/collector.pem"
+        streamDriver.KeyFile="/etc/rsyslog.d/collector.key" permittedPeer=["SHA1:..."])   # the line `siem client-cert` prints
+  ```
+  Use the GnuTLS driver (`gtls`, as above). **rsyslog's OpenSSL driver for imtcp (`ossl`) checks the certificate chain but
+  not `permittedPeer`:** in CI (rsyslog 8.2512) it accepted client certificates that were not pinned, over TLS 1.2 and
+  1.3, and logged nothing. With `ossl`, any certificate its CA file trusts can send. `x509/name` with
+  `permittedPeer=["keyway-siem-..."]` (the certificate's name) also works on `gtls`. Both are tested in CI, with refusals.
+- **What `tcp://` and `tls://` can still lose.** Syslog over TCP has no acknowledgement. Keyway keeps one read open on
+  the connection (collectors send nothing), so it sees a collector that refused the client certificate or closed the
+  connection before it writes, and the entries wait in the audit log. Under TLS 1.3 a collector refuses the certificate
+  only after the handshake, so each new connection waits up to four connect times (0.3 s to 3 s) before the first
+  write; that pause is expected, not a stall. A refusal slower than that, or a collector that dies after a write has
+  started, can still lose that one batch. When every entry must arrive, use `relps://`. A collector that closes an idle
+  connection costs nothing: Keyway reconnects quietly and counts it in `status` (`margins.siem.reconnects`); a count
+  that climbs with every batch means the collector drops each connection.
 - Without `clientCert`, Keyway sends no client certificate: then use imrelp's OpenSSL backend without `tls.authmode`
   (`module(load="imrelp" tls.tlslib="openssl")`); the default GnuTLS backend with a certificate asks for a client
   certificate and refuses Keyway ("peer did not provide a certificate"). Anything that reaches the port can then add
@@ -121,8 +137,11 @@ and `keyway-server status` shows how close each limit is, under `margins`.
   time, within 10 s in total, so the server stop fits the 20 s service limit; one still closing after that is logged.
 - Tested against rsyslog `imrelp` in the CI ubuntu job (`tools/relp-interop.sh`): `relp://` and `relps://`,
   a collector outage and restart with nothing lost, refused certificates (another name, an untrusted CA), and the client
-  certificate against fingerprint auth on both backends (refused without it or with another pin; a staged rotation). CI
-  installs whatever rsyslog Ubuntu ships (8.2512 on 2026-12-16); the run log names the version each time.
+  certificate against fingerprint auth on both backends (refused without it or with another pin; a staged rotation).
+  Since vote 16 the same job tests plain syslog against `imudp` and `imtcp`: `udp://` trimming, `tcp://` octet counting
+  and a restart, and `tls://` on `gtls` and `ossl` (the collector's name and CA checked; the client certificate with
+  `x509/fingerprint` and `x509/name`, refused with no certificate, another pin or another name on `gtls`; a staged
+  rotation). CI installs whatever rsyslog Ubuntu ships (8.2512 on 2026-12-17); the run log names the version each time.
 - `status` → `margins.siem` shows `behindSeconds`, `sent` and `failures`, and with a client certificate its SHA-1, days left
   and any staged one (`clientCert`).
 

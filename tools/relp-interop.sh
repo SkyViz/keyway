@@ -17,11 +17,12 @@
 #   6. Vote 16: plain syslog against rsyslog imudp and imtcp. udp:// trims an entry over 2 KB to one valid record; tcp://
 #      keeps it whole (octet counting); an imtcp restart loses at most the batch in flight. tls:// to imtcp on GnuTLS
 #      and OpenSSL: the collector's name and CA are checked, and the generated client certificate works with
-#      x509/fingerprint (the pin the CLI prints for tls://) and x509/name, with refusals and a staged rotation.
+#      x509/fingerprint (the pin the CLI prints for tls://) and x509/name, with refusals and a staged rotation. OpenSSL
+#      imtcp (rsyslog 8.2512) checks the chain but not permittedPeer: recorded as info, with s_client evidence.
 # rsyslogd runs unprivileged with its own config in a temp folder. On Ubuntu its AppArmor profile only lets it read
 # /etc/rsyslog*: unload that profile first (the CI job does), or run this where rsyslogd is not confined.
 #
-# Usage: tools/build.sh && tools/relp-interop.sh   (ports 17543-17545 and 17560-17581; override with KW_BASE, KW_RELP_BASE)
+# Usage: tools/build.sh && tools/relp-interop.sh   (ports 17543-17545 and 17560-17582; override with KW_BASE, KW_RELP_BASE)
 set -u
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 cd "$(dirname "$0")/.."
@@ -375,7 +376,7 @@ siem "tls://127.0.0.1:$P_GTLS" && wait_count 5 60 "$W/got-gtls.log" \
 
 siemc "tls://127.0.0.1:$P_GFP"
 OUT=$($KS siem client-cert --data "$W/srv" 2>&1)
-echo "$OUT" | grep -q '^rsyslog imtcp input: streamDriver.mode="1" streamDriver.authMode="x509/fingerprint" permittedPeer=\["SHA1:' \
+echo "$OUT" | grep -q '^rsyslog imtcp input: streamDriver.name="gtls" streamDriver.mode="1" streamDriver.authMode="x509/fingerprint" permittedPeer=\["SHA1:' \
   && ! echo "$OUT" | grep -q '^rsyslog imrelp' && [ "$(echo "$OUT" | grep '^rsyslog imtcp' | grep -o 'permittedPeer=\[.*\]')" = "$TPEER" ] \
   && ok "for tls:// the CLI prints the imtcp line (not imrelp's), with the pin configured here" || bad "failed: CLI line for tls:// ($OUT)"
 tokens 1040 2 && wait_count 2 30 "$W/got-gfp.log" \
@@ -396,40 +397,44 @@ siem "tls://127.0.0.1:$P_OTLS" && tokens 1050 2 && wait_count 3 60 "$W/got-otls.
   && ok "tls:// to imtcp on OpenSSL: the held entry and 2 new arrived" || bad "failed: OpenSSL tls delivery ($(count "$W/got-otls.log") of 3)"
 siemc "tls://127.0.0.1:$P_OFPT" && tokens 1052 2 && wait_count 2 30 "$W/got-ofpt.log" \
   && ok "imtcp+OpenSSL x509/fingerprint (Keyway's certificate also in its CA file): accepted" || bad "failed: OpenSSL imtcp fingerprint ($(count "$W/got-ofpt.log") of 2)"
-M=$(mark "$W/rsyslog5.log"); siemc "tls://127.0.0.1:$P_OFPTBAD"
-refused_log "$W/rsyslog5.log" "fingerprint|permitted|not allowed|certificate" "$M" && [ ! -s "$W/got-ofptbad.log" ] \
-  && ok "imtcp+OpenSSL with another pin: refused (logged), nothing delivered" \
-  || { bad "failed: OpenSSL imtcp with another pin was not refused (failures now $(failures); got-ofptbad.log $(count "$W/got-ofptbad.log"))"; echo "-- rsyslog5.log after the mark --"; tail -n +"$((M + 1))" "$W/rsyslog5.log" | head -20; echo "-- server.log siem lines --"; grep "siem" "$W/server.log" | tail -8; }
-siemc "tls://127.0.0.1:$P_OFPT" && wait_count 3 30 "$W/got-ofpt.log" && ok "back to the pinned OpenSSL collector: the held entry arrived" || bad "failed: OpenSSL held entry ($(count "$W/got-ofpt.log") of 3)"
-# Diagnosis (no pass/fail yet): does rsyslog's OpenSSL imtcp enforce permittedPeer when its fingerprint input is the only
-# input of a rsyslogd, and does the TLS version matter? Two client certificates from the test CA, one pinned, one not.
+# rsyslog 8.2512's OpenSSL imtcp driver (ossl) checks the chain but not permittedPeer: in x509/fingerprint mode it
+# accepts client certificates that are not pinned, over TLS 1.2 and 1.3 (shown below with openssl s_client). Keyway
+# cannot make a collector check its own pin, so the CLI names the GnuTLS driver and OPERATIONS.md says why. Recorded, not
+# hidden: if a later rsyslog refuses here, this step says so, and OPERATIONS.md should change.
+siemc "tls://127.0.0.1:$P_OFPTBAD"; tokens 1056 1
+if wait_count 1 15 "$W/got-ofptbad.log"; then
+  echo "  info rsyslog's OpenSSL imtcp accepted Keyway's certificate with another one pinned (it does not check permittedPeer; use gtls)"; OHELD=2
+else ok "imtcp+OpenSSL with another pin: refused, nothing delivered (this rsyslog checks permittedPeer: update OPERATIONS.md)"; OHELD=3; fi
+siemc "tls://127.0.0.1:$P_OFPT" && wait_count $OHELD 30 "$W/got-ofpt.log" && ok "back to the pinned OpenSSL collector: nothing lost ($OHELD entries)" \
+  || bad "failed: OpenSSL collector after the other pin ($(count "$W/got-ofpt.log") of $OHELD)"
+# The same with plain client certificates, on a rsyslogd with only that input: pinned, not pinned, and from another CA.
 P_OISO=$((R+22))
-( cd "$W/pki" && for n in cpin cnopin; do
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$n.key" -out "$n.csr" -subj "/CN=$n" 2>/dev/null &&
-    printf "extendedKeyUsage=clientAuth\nbasicConstraints=CA:FALSE\n" > "$n.ext" &&
-    openssl x509 -req -in "$n.csr" -CA test-ca.pem -CAkey test-ca.key -CAcreateserial -out "$n.pem" -days 2 -extfile "$n.ext" 2>/dev/null
+( cd "$W/pki" && for n in cpin:test-ca cnopin:test-ca cother:other-ca; do
+    c=${n%%:*}; a=${n#*:}
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$c.key" -out "$c.csr" -subj "/CN=$c" 2>/dev/null &&
+    printf "extendedKeyUsage=clientAuth\nbasicConstraints=CA:FALSE\n" > "$c.ext" &&
+    openssl x509 -req -in "$c.csr" -CA "$a.pem" -CAkey "$a.key" -CAcreateserial -out "$c.pem" -days 2 -extfile "$c.ext" 2>/dev/null
   done )
 CPIN="permittedPeer=[\"SHA1:$(openssl x509 -in "$W/pki/cpin.pem" -noout -fingerprint -sha1 | cut -d= -f2)\"]"
 { printf 'global(workDirectory="%s/rs6")\nmodule(load="imtcp")\n' "$W"
   echo 'template(name="kw" type="string" string="%syslogfacility% %syslogseverity% %app-name% %msgid% %msg%\n")'
   printf 'ruleset(name="oiso") { action(type="omfile" file="%s/got-oiso.log" template="kw") }\n' "$W"
-  tin ossl $P_OISO oiso x509/fingerprint "$W/pki/kw-ca.pem" good "$CPIN"; } > "$W/rs6.conf"
+  tin ossl $P_OISO oiso x509/fingerprint "$W/pki/test-ca.pem" good "$CPIN"; } > "$W/rs6.conf"
 mkdir -p "$W/rs6"; : > "$W/got-oiso.log"
+probe() # CERT TLSVERSION -> lines the collector wrote
+{
+  local before=$(wc -l < "$W/got-oiso.log")
+  { printf '<13>1 - - probe - - - %s %s\n' "$1" "$2"; sleep 1; } | timeout 10 openssl s_client -quiet -$2 -connect 127.0.0.1:$P_OISO \
+      -cert "$W/pki/$1.pem" -key "$W/pki/$1.key" -CAfile "$W/pki/test-ca.pem" > /dev/null 2>&1
+  sleep 0.5; echo $(( $(wc -l < "$W/got-oiso.log") - before ))
+}
 if RPID6=$(start_rs "$W/rs6.conf" "$W/rsyslog6.log" "$W/rs6/pid" $P_OISO); then
-  for c in cpin cnopin; do for v in tls1_2 tls1_3; do
-    before=$(wc -l < "$W/got-oiso.log")
-    { printf '<13>1 - - probe - - - %s %s\n' "$c" "$v"; sleep 1; } | timeout 10 openssl s_client -quiet -$v -connect 127.0.0.1:$P_OISO \
-        -cert "$W/pki/$c.pem" -key "$W/pki/$c.key" -CAfile "$W/pki/test-ca.pem" > "$W/oiso-$c-$v.txt" 2>&1
-    sleep 0.5; after=$(wc -l < "$W/got-oiso.log")
-    echo "  info OpenSSL imtcp alone, $c over $v: $((after - before)) line(s) accepted"
-  done; done
-  siemc "tls://127.0.0.1:$P_OISO"; tokens 1060 1; sleep 5
-  echo "  info OpenSSL imtcp alone, Keyway's (unpinned) certificate: $(grep -c token.create "$W/got-oiso.log") Keyway entries accepted"
-  echo "-- rsyslog6.log --"; head -30 "$W/rsyslog6.log" | cut -c1-250
-  echo "-- s_client cnopin tls1_3 --"; head -8 "$W/oiso-cnopin-tls1_3.txt"
+  OI=""; for c in cpin cnopin; do for v in tls1_2 tls1_3; do OI="$OI $c/$v=$(probe $c $v)"; done; done
+  echo "  info OpenSSL imtcp, only cpin pinned, lines accepted:$OI"
+  [ "$(probe cother tls1_3)" = 0 ] && [ "$(probe cother tls1_2)" = 0 ] \
+    && ok "OpenSSL imtcp refuses a client certificate from a CA not in its CA file (TLS 1.2 and 1.3)" || bad "failed: OpenSSL imtcp accepted another CA's client certificate"
   kill "$RPID6" 2>/dev/null
-else echo "  info the isolated OpenSSL rsyslogd did not start"; cat "$W/rsyslog6.log"; fi
-siemc "tls://127.0.0.1:$P_OFPT"; wait_count 4 30 "$W/got-ofpt.log"
+else bad "failed: the single-input OpenSSL rsyslogd did not start"; cat "$W/rsyslog6.log"; fi
 
 # Staged rotation on tls://, as for relps://: both pins on the GnuTLS fingerprint input, old then new certificate accepted.
 ROT=$($KS siem client-cert rotate --data "$W/srv" 2>&1)
