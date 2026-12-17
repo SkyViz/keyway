@@ -116,10 +116,11 @@ and `keyway-server status` shows how close each limit is, under `margins`.
         streamDriver.CAFile="/etc/rsyslog.d/ca.pem" streamDriver.CertFile="/etc/rsyslog.d/collector.pem"
         streamDriver.KeyFile="/etc/rsyslog.d/collector.key" permittedPeer=["SHA1:..."])   # the line `siem client-cert` prints
   ```
-  Use the GnuTLS driver (`gtls`, as above). **rsyslog's OpenSSL driver for imtcp (`ossl`) checks the certificate chain but
-  not `permittedPeer`:** in CI (rsyslog 8.2512) it accepted client certificates that were not pinned, over TLS 1.2 and
-  1.3, and logged nothing. With `ossl`, any certificate its CA file trusts can send. `x509/name` with
-  `permittedPeer=["keyway-siem-..."]` (the certificate's name) also works on `gtls`. Both are tested in CI, with refusals.
+  Use the GnuTLS driver (`gtls`, as above). **rsyslog's OpenSSL driver for imtcp (`ossl`) checks the certificate
+  chain but does not reliably check `permittedPeer`:** in CI (rsyslog 8.2512) it accepted client certificates that were
+  not pinned, every time over TLS 1.2 and in some runs over TLS 1.3, and logged nothing. With `ossl`, any certificate
+  its CA file trusts may be able to send. `x509/name` with `permittedPeer=["keyway-siem-..."]` (the certificate's
+  name) also works on `gtls`. Both are tested in CI, with refusals.
 - **What `tcp://` and `tls://` can still lose.** Syslog over TCP has no acknowledgement. Keyway keeps one read open on
   the connection (collectors send nothing), so it sees a collector that refused the client certificate or closed the
   connection before it writes, and the entries wait in the audit log. Under TLS 1.3 a collector refuses the certificate

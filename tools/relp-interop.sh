@@ -18,7 +18,7 @@
 #      keeps it whole (octet counting); an imtcp restart loses at most the batch in flight. tls:// to imtcp on GnuTLS
 #      and OpenSSL: the collector's name and CA are checked, and the generated client certificate works with
 #      x509/fingerprint (the pin the CLI prints for tls://) and x509/name, with refusals and a staged rotation. OpenSSL
-#      imtcp (rsyslog 8.2512) checks the chain but not permittedPeer: recorded as info, with s_client evidence.
+#      imtcp (rsyslog 8.2512) checks the chain but not reliably permittedPeer: recorded as info, with s_client evidence.
 # rsyslogd runs unprivileged with its own config in a temp folder. On Ubuntu its AppArmor profile only lets it read
 # /etc/rsyslog*: unload that profile first (the CI job does), or run this where rsyslogd is not confined.
 #
@@ -397,13 +397,13 @@ siem "tls://127.0.0.1:$P_OTLS" && tokens 1050 2 && wait_count 3 60 "$W/got-otls.
   && ok "tls:// to imtcp on OpenSSL: the held entry and 2 new arrived" || bad "failed: OpenSSL tls delivery ($(count "$W/got-otls.log") of 3)"
 siemc "tls://127.0.0.1:$P_OFPT" && tokens 1052 2 && wait_count 2 30 "$W/got-ofpt.log" \
   && ok "imtcp+OpenSSL x509/fingerprint (Keyway's certificate also in its CA file): accepted" || bad "failed: OpenSSL imtcp fingerprint ($(count "$W/got-ofpt.log") of 2)"
-# rsyslog 8.2512's OpenSSL imtcp driver (ossl) checks the chain but not permittedPeer: in x509/fingerprint mode it
-# accepts client certificates that are not pinned, over TLS 1.2 and 1.3 (shown below with openssl s_client). Keyway
+# rsyslog 8.2512's OpenSSL imtcp driver (ossl) checks the chain but not reliably permittedPeer: in x509/fingerprint mode
+# it accepts unpinned client certificates, every time over TLS 1.2 and in some runs over TLS 1.3 (openssl s_client below). Keyway
 # cannot make a collector check its own pin, so the CLI names the GnuTLS driver and OPERATIONS.md says why. Recorded, not
 # hidden: if a later rsyslog refuses here, this step says so, and OPERATIONS.md should change.
 siemc "tls://127.0.0.1:$P_OFPTBAD"; tokens 1056 1
 if wait_count 1 15 "$W/got-ofptbad.log"; then
-  echo "  info rsyslog's OpenSSL imtcp accepted Keyway's certificate with another one pinned (it does not check permittedPeer; use gtls)"; OHELD=2
+  echo "  info rsyslog's OpenSSL imtcp accepted Keyway's certificate with another one pinned (it does not reliably check permittedPeer; use gtls)"; OHELD=2
 else ok "imtcp+OpenSSL with another pin: refused, nothing delivered (this rsyslog checks permittedPeer: update OPERATIONS.md)"; OHELD=3; fi
 siemc "tls://127.0.0.1:$P_OFPT" && wait_count $OHELD 30 "$W/got-ofpt.log" && ok "back to the pinned OpenSSL collector: nothing lost ($OHELD entries)" \
   || bad "failed: OpenSSL collector after the other pin ($(count "$W/got-ofpt.log") of $OHELD)"

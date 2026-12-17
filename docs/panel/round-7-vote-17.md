@@ -25,10 +25,12 @@ APPROVE 5/5. Conditions acted on:
 ## Vote 16 item C: what CI showed about rsyslog's OpenSSL imtcp driver
 
 With the fix in place every GnuTLS check passed, but the OpenSSL imtcp input with another pin still accepted Keyway and
-wrote the entry. On a rsyslogd with only that input, `openssl s_client` showed the same over TLS 1.2 and 1.3. A pinned
-client certificate and one that was not pinned were both accepted, and nothing was logged. A certificate from another
-CA was refused. So rsyslog 8.2512's `ossl` driver checks the chain but not `permittedPeer`. Keyway cannot make a
-collector check its own pin, so:
+wrote the entry. On a rsyslogd with only that input, `openssl s_client` showed the same: a client certificate that was
+not pinned was accepted every time over TLS 1.2, and over TLS 1.3 in one run but not the next, with nothing logged. A
+certificate from another CA was refused. So rsyslog 8.2512's `ossl` driver checks the chain but not reliably
+`permittedPeer` (its source checks the pin when the handshake completes, which is deferred when it cannot finish at
+accept). The final run passed 47/47 against rsyslogd 8.2512.0; the interop step went from about 47 s to about
+1 min 57 s, and the ubuntu job took 6 min 16 s of its 20. Keyway cannot make a collector check its own pin, so:
 - the CLI prints the imtcp line with `streamDriver.name="gtls"`, and says why on the next line;
 - OPERATIONS.md and STATUS F56 warn against `ossl` for pinning;
 - the interop records the OpenSSL result as information (with the `s_client` evidence) instead of claiming a refusal,
